@@ -1,0 +1,420 @@
+import {
+  appSettingsRepo,
+  businessProfileRepo,
+  invoicesRepo,
+  partiesRepo,
+  productsRepo,
+  runMigrations,
+} from '@/core/storage';
+import {
+  restoreBackupPayloadToDatabase,
+  serializeDatabaseToBackupPayload,
+} from '@/features/settings/backupService';
+
+import { createTestSqliteDb } from './nodeSqliteAdapter';
+
+function makeValidGstin(stateCode = '06'): string {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const base14 = `${stateCode}AABCU9603R1Z`;
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const cp = alphabet.indexOf(base14[i]);
+    const p = cp * (i % 2 === 0 ? 1 : 2);
+    sum += Math.floor(p / 36) + (p % 36);
+  }
+  const check = alphabet[(36 - (sum % 36)) % 36];
+  return `${base14}${check}`;
+}
+
+describe('SQLite Storage & Transaction Integration Tests', () => {
+  it('runs migrations idempotently', async () => {
+    const { db, close } = await createTestSqliteDb();
+    try {
+      const v1 = await runMigrations(db);
+      const v2 = await runMigrations(db);
+      expect(v1).toBe(1);
+      expect(v2).toBe(1);
+      const rows = await db.getAllAsync<{ version: number }>(
+        'SELECT version FROM schema_migrations;'
+      );
+      expect(rows).toHaveLength(1);
+    } finally {
+      close();
+    }
+  });
+
+  it('issues GST and Non-GST invoices in separate sequential FY series and freezes snapshots', async () => {
+    const { db, close } = await createTestSqliteDb();
+    try {
+      const gstin = makeValidGstin('06');
+      await businessProfileRepo.save(db, {
+        legalName: 'Ramo Agro Enterprises',
+        tradeName: 'Ramo',
+        addressLine1: 'Rewari Road, Ateli Mandi',
+        addressLine2: '',
+        city: 'Ateli Mandi',
+        district: 'Mahendragarh',
+        state: 'Haryana',
+        stateCode: '06',
+        pinCode: '123021',
+        phone: '9876543210',
+        email: 'owner@example.com',
+        isGstRegistered: true,
+        gstConfirmedByOwner: true,
+        gstin,
+        logoUri: null,
+        bankAccountHolder: 'Ramo Agro Enterprises',
+        bankName: 'Canara Bank',
+        accountNumber: '1234567890',
+        ifsc: 'CNRB0001234',
+        branch: 'Ateli',
+        declaration: 'Declared true and correct.',
+        invoiceFooter: 'Computer Generated Invoice',
+        nonGstFooterNote: 'GST not charged',
+        signatureLabel: 'Authorised Signatory',
+        profileConfirmedByOwner: true,
+      });
+
+      const party = await partiesRepo.upsert(db, {
+        name: 'Kisan Beej Kendra',
+        billingAddress: 'Main Market, Narnaul',
+        shippingAddress: 'Main Market, Narnaul',
+        state: 'Haryana',
+        stateCode: '06',
+        gstin: '',
+        phone: '9998887776',
+        email: '',
+      });
+
+      const product = await productsRepo.upsert(db, {
+        name: 'Mustard Seed 1Kg',
+        description: 'Mustard Seed Pack 1Kg',
+        hsnSac: '1205',
+        unit: 'Pkt',
+        defaultRatePaise: 45000,
+        defaultGstRate: 5,
+        isActive: true,
+      });
+
+      const gstInv1 = await invoicesRepo.issueInvoice(db, {
+        mode: 'GST_TAX_INVOICE',
+        issueDate: '2026-05-10',
+        dueDate: '2026-05-10',
+        buyerId: party.id,
+        buyer: {
+          name: party.name,
+          billingAddress: party.billingAddress,
+          shippingAddress: party.shippingAddress,
+          state: party.state,
+          stateCode: party.stateCode,
+          gstin: party.gstin,
+          phone: party.phone,
+          email: party.email,
+        },
+        placeOfSupplyState: 'Haryana',
+        placeOfSupplyCode: '06',
+        reverseCharge: false,
+        deliveryNote: '',
+        paymentTerms: 'Cash',
+        buyerOrderNo: '',
+        dispatchDocNo: '',
+        dispatchedThrough: '',
+        destination: 'Narnaul',
+        invoiceDiscountType: 'FIXED',
+        invoiceDiscountValue: 0,
+        roundOffEnabled: true,
+        notes: '',
+        lines: [
+          {
+            productId: product.id,
+            description: product.description,
+            hsnSac: product.hsnSac,
+            quantity: 2,
+            unit: product.unit,
+            ratePaise: product.defaultRatePaise,
+            discountType: 'FIXED',
+            discountValue: 0,
+            gstRate: product.defaultGstRate,
+          },
+        ],
+      });
+
+      expect(gstInv1.invoiceNumber).toBe('RMG/26-27/0001');
+      expect(gstInv1.cgstPaise).toBe(2250);
+      expect(gstInv1.sgstPaise).toBe(2250);
+
+      const nonGstInv1 = await invoicesRepo.issueInvoice(db, {
+        mode: 'NON_GST_COMMERCIAL',
+        issueDate: '2026-05-11',
+        dueDate: '2026-05-11',
+        buyerId: party.id,
+        buyer: {
+          name: party.name,
+          billingAddress: party.billingAddress,
+          shippingAddress: party.shippingAddress,
+          state: party.state,
+          stateCode: party.stateCode,
+          gstin: '',
+          phone: party.phone,
+          email: party.email,
+        },
+        placeOfSupplyState: 'Haryana',
+        placeOfSupplyCode: '06',
+        reverseCharge: false,
+        deliveryNote: '',
+        paymentTerms: 'Cash',
+        buyerOrderNo: '',
+        dispatchDocNo: '',
+        dispatchedThrough: '',
+        destination: 'Narnaul',
+        invoiceDiscountType: 'FIXED',
+        invoiceDiscountValue: 0,
+        roundOffEnabled: true,
+        notes: '',
+        lines: [
+          {
+            productId: product.id,
+            description: product.description,
+            hsnSac: product.hsnSac,
+            quantity: 2,
+            unit: product.unit,
+            ratePaise: 45000,
+            discountType: 'FIXED',
+            discountValue: 0,
+            gstRate: 18, // Ignored in Non-GST mode
+          },
+        ],
+      });
+
+      expect(nonGstInv1.invoiceNumber).toBe('RMN/26-27/0001');
+      expect(nonGstInv1.cgstPaise).toBe(0);
+      expect(nonGstInv1.sgstPaise).toBe(0);
+      expect(nonGstInv1.igstPaise).toBe(0);
+
+      // Mutating business profile later must NOT mutate issued invoice snapshots
+      await businessProfileRepo.save(db, {
+        ...(await businessProfileRepo.get(db)),
+        legalName: 'Changed Later Entity',
+      });
+      const reloadedGst1 = await invoicesRepo.getById(db, gstInv1.id);
+      expect(reloadedGst1?.supplierSnapshot.legalName).toBe('Ramo Agro Enterprises');
+
+      // Cancelling preserves record and prevents reusing sequence #1
+      await invoicesRepo.cancelInvoice(db, gstInv1.id, 'Data entry correction');
+      const cancelled = await invoicesRepo.getById(db, gstInv1.id);
+      expect(cancelled?.status).toBe('CANCELLED');
+      expect(cancelled?.invoiceNumber).toBe('RMG/26-27/0001');
+
+      const dupDraft = await invoicesRepo.duplicateAsDraft(db, gstInv1.id);
+      expect(dupDraft.status).toBe('DRAFT');
+      expect(dupDraft.invoiceNumber).toBeNull();
+      const gstInv2 = await invoicesRepo.issueInvoice(db, {
+        id: dupDraft.id,
+        mode: dupDraft.mode,
+        issueDate: '2026-05-12',
+        dueDate: '2026-05-12',
+        buyerId: dupDraft.buyerId,
+        buyer: dupDraft.buyerSnapshot,
+        placeOfSupplyState: dupDraft.placeOfSupplyState,
+        placeOfSupplyCode: dupDraft.placeOfSupplyCode,
+        reverseCharge: dupDraft.reverseCharge,
+        deliveryNote: dupDraft.deliveryNote,
+        paymentTerms: dupDraft.paymentTerms,
+        buyerOrderNo: dupDraft.buyerOrderNo,
+        dispatchDocNo: dupDraft.dispatchDocNo,
+        dispatchedThrough: dupDraft.dispatchedThrough,
+        destination: dupDraft.destination,
+        invoiceDiscountType: dupDraft.invoiceDiscountType,
+        invoiceDiscountValue: dupDraft.invoiceDiscountValue,
+        roundOffEnabled: dupDraft.roundOffEnabled,
+        notes: dupDraft.notes,
+        lines: dupDraft.lines,
+      });
+      expect(gstInv2.invoiceNumber).toBe('RMG/26-27/0002');
+    } finally {
+      close();
+    }
+  });
+
+  it('rolls back on invalid issue without consuming sequence number, and restores backup cleanly', async () => {
+    const { db, close } = await createTestSqliteDb();
+    const targetDbEnv = await createTestSqliteDb();
+    try {
+      await businessProfileRepo.save(db, {
+        legalName: 'Ramo Agro',
+        tradeName: 'Ramo',
+        addressLine1: 'Rewari Road',
+        addressLine2: '',
+        city: 'Ateli',
+        district: 'Mahendragarh',
+        state: 'Haryana',
+        stateCode: '06',
+        pinCode: '123021',
+        phone: '9876543210',
+        email: '',
+        isGstRegistered: false,
+        gstConfirmedByOwner: false,
+        gstin: '',
+        logoUri: null,
+        bankAccountHolder: 'Ramo Agro',
+        bankName: 'Canara Bank',
+        accountNumber: '1111222233',
+        ifsc: 'CNRB0001234',
+        branch: 'Ateli',
+        declaration: 'Declared true.',
+        invoiceFooter: 'Computer Generated Invoice',
+        nonGstFooterNote: 'GST not charged',
+        signatureLabel: 'Authorised Signatory',
+        profileConfirmedByOwner: true,
+      });
+
+      // Invalid GST issue (not GST registered) must fail without touching sequence
+      await expect(
+        invoicesRepo.issueInvoice(db, {
+          mode: 'GST_TAX_INVOICE',
+          issueDate: '2026-06-01',
+          dueDate: '2026-06-01',
+          buyer: {
+            name: 'Buyer 1',
+            billingAddress: 'Addr',
+            shippingAddress: 'Addr',
+            state: 'Haryana',
+            stateCode: '06',
+            gstin: '',
+            phone: '',
+            email: '',
+          },
+          placeOfSupplyState: 'Haryana',
+          placeOfSupplyCode: '06',
+          reverseCharge: false,
+          deliveryNote: '',
+          paymentTerms: '',
+          buyerOrderNo: '',
+          dispatchDocNo: '',
+          dispatchedThrough: '',
+          destination: '',
+          invoiceDiscountType: 'FIXED',
+          invoiceDiscountValue: 0,
+          roundOffEnabled: true,
+          notes: '',
+          lines: [
+            {
+              description: 'Item',
+              hsnSac: '1209',
+              quantity: 1,
+              unit: 'Bags',
+              ratePaise: 50000,
+              discountType: 'FIXED',
+              discountValue: 0,
+              gstRate: 5,
+            },
+          ],
+        })
+      ).rejects.toThrow();
+      expect(await invoicesRepo.getSequences(db)).toHaveLength(0);
+
+      // Valid Non-GST issue
+      await appSettingsRepo.save(db, { nonGstSeriesPrefix: 'RMN' });
+      const issued = await invoicesRepo.issueInvoice(db, {
+        mode: 'NON_GST_COMMERCIAL',
+        issueDate: '2026-06-01',
+        dueDate: '2026-06-01',
+        buyer: {
+          name: 'Buyer 1',
+          billingAddress: 'Addr',
+          shippingAddress: 'Addr',
+          state: 'Haryana',
+          stateCode: '06',
+          gstin: '',
+          phone: '',
+          email: '',
+        },
+        placeOfSupplyState: 'Haryana',
+        placeOfSupplyCode: '06',
+        reverseCharge: false,
+        deliveryNote: '',
+        paymentTerms: '',
+        buyerOrderNo: '',
+        dispatchDocNo: '',
+        dispatchedThrough: '',
+        destination: '',
+        invoiceDiscountType: 'FIXED',
+        invoiceDiscountValue: 0,
+        roundOffEnabled: true,
+        notes: '',
+        lines: [
+          {
+            description: 'Seed Bag',
+            hsnSac: '',
+            quantity: 1,
+            unit: 'Bags',
+            ratePaise: 50000,
+            discountType: 'FIXED',
+            discountValue: 0,
+            gstRate: 0,
+          },
+        ],
+      });
+      await invoicesRepo.attachPdf(
+        db,
+        issued.id,
+        'file:///doc/invoices/2026-27/Ramo-RMN-26-27-0001.pdf'
+      );
+
+      // Backup & restore into fresh database
+      const backupPayload = await serializeDatabaseToBackupPayload(db);
+      const restoredStats = await restoreBackupPayloadToDatabase(
+        targetDbEnv.db,
+        backupPayload,
+        (rec, archivePath) => (archivePath ? `file:///restored/${rec.invoiceNumber}.pdf` : null)
+      );
+      expect(restoredStats.restoredInvoices).toBe(1);
+
+      const nextAfterRestore = await invoicesRepo.issueInvoice(targetDbEnv.db, {
+        mode: 'NON_GST_COMMERCIAL',
+        issueDate: '2026-06-02',
+        dueDate: '2026-06-02',
+        buyer: {
+          name: 'Buyer 2',
+          billingAddress: 'Addr 2',
+          shippingAddress: 'Addr 2',
+          state: 'Haryana',
+          stateCode: '06',
+          gstin: '',
+          phone: '',
+          email: '',
+        },
+        placeOfSupplyState: 'Haryana',
+        placeOfSupplyCode: '06',
+        reverseCharge: false,
+        deliveryNote: '',
+        paymentTerms: '',
+        buyerOrderNo: '',
+        dispatchDocNo: '',
+        dispatchedThrough: '',
+        destination: '',
+        invoiceDiscountType: 'FIXED',
+        invoiceDiscountValue: 0,
+        roundOffEnabled: true,
+        notes: '',
+        lines: [
+          {
+            description: 'Seed Bag 2',
+            hsnSac: '',
+            quantity: 2,
+            unit: 'Bags',
+            ratePaise: 50000,
+            discountType: 'FIXED',
+            discountValue: 0,
+            gstRate: 0,
+          },
+        ],
+      });
+      // Sequence must continue at #0002 after restore (no duplicate #0001)
+      expect(nextAfterRestore.invoiceNumber).toBe('RMN/26-27/0002');
+    } finally {
+      close();
+      targetDbEnv.close();
+    }
+  });
+});
