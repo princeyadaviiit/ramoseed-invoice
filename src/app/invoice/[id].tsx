@@ -314,12 +314,22 @@ export default function InvoiceDetailScreen() {
         {isGst && invoice.buyerSnapshot.gstin ? (
           <Text style={styles.muted}>Buyer GSTIN: {invoice.buyerSnapshot.gstin}</Text>
         ) : null}
+        {invoice.dispatchedThrough || invoice.buyerOrderNo ? (
+          <Text style={styles.muted}>
+            Transport Mode: {invoice.dispatchedThrough || '—'} · Vehicle No.:{' '}
+            {invoice.buyerOrderNo || '—'}
+          </Text>
+        ) : null}
+        <Text style={styles.muted}>
+          Total Qty: {invoice.totalBags} Bags · Total Weight: {invoice.totalWeightKg} Kg
+        </Text>
 
         <View style={styles.linesBlock}>
           {invoice.lines.map((l, i) => (
             <View key={l.id} style={styles.lineRow}>
               <Text style={styles.lineDesc}>
-                {i + 1}. {l.description} ({l.quantity} {l.unit})
+                {i + 1}. {l.description} ({l.quantity} Bags × {l.bagSizeKg} Kg ={' '}
+                {l.totalWeightKg} Kg @ {formatINR(l.ratePaise)}/Kg)
               </Text>
               <Text style={styles.bold}>{formatINR(l.lineTotalPaise)}</Text>
             </View>

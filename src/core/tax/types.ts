@@ -9,8 +9,12 @@ export interface InvoiceLineInput {
   productId?: string | null;
   description: string;
   hsnSac?: string;
+  /** Number of bags (accepts decimals, e.g. 10 or 2.5). */
   quantity: number;
+  /** Weight per bag in Kg (accepts decimals, e.g. 1.5, 25.5, 50). Defaults to 1. */
+  bagSizeKg?: number;
   unit: string;
+  /** Rate per Kg in integer paise. */
   ratePaise: number;
   discountType?: DiscountType;
   /** Percentage (0-100) when discountType is PERCENT; paise when discountType is FIXED */
@@ -25,6 +29,8 @@ export interface CalculatedLine {
   description: string;
   hsnSac: string;
   quantity: number;
+  bagSizeKg: number;
+  totalWeightKg: number;
   unit: string;
   ratePaise: number;
   grossAmountPaise: number;
@@ -70,6 +76,8 @@ export interface InvoiceCalculationResult {
   supplyTaxType: SupplyTaxType;
   reverseCharge: boolean;
   lines: CalculatedLine[];
+  totalBags: number;
+  totalWeightKg: number;
   grossSubtotalPaise: number;
   lineDiscountTotalPaise: number;
   invoiceDiscountPaise: number;

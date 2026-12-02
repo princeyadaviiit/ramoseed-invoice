@@ -2,8 +2,10 @@ import {
   amountToWordsINR,
   calculateInvoice,
   computeRoundOffToRupee,
+  computeWeightKg,
   formatINR,
   getFinancialYear,
+  multiplyBagsWeightAndRatePaise,
   multiplyQuantityAndPaise,
   nextInvoiceNumber,
   rupeesToPaise,
@@ -25,6 +27,12 @@ describe('Decimal-safe arithmetic & INR formatting', () => {
     expect(multiplyQuantityAndPaise(0.1, 300)).toBe(30);
     expect(multiplyQuantityAndPaise(2.5, 12550)).toBe(31375);
     expect(multiplyQuantityAndPaise(1.333, 10000)).toBe(13330);
+  });
+
+  it('computes decimal bags * decimal bagSizeKg * ratePerKgPaise without float drift', () => {
+    expect(computeWeightKg(2.5, 1.5)).toBe(3.75);
+    expect(multiplyBagsWeightAndRatePaise(2.5, 1.5, 12000)).toBe(45000); // 3.75 kg * Rs 120/kg = Rs 450
+    expect(multiplyBagsWeightAndRatePaise(10, 25.5, 4000)).toBe(1020000); // 255 kg * Rs 40/kg = Rs 10,200
   });
 
   it('computes round-off to nearest whole rupee', () => {
@@ -194,6 +202,41 @@ describe('GST Tax Calculator', () => {
     expect(result.lineDiscountTotalPaise).toBe(10000);
     expect(result.invoiceDiscountPaise).toBe(10000);
     expect(result.taxableValuePaise).toBe(90000); // ₹900 after both discounts
+    expect(result.cgstPaise + result.sgstPaise).toBe(result.totalTaxPaise);
+    expect(result.grandTotalPaise % 100).toBe(0);
+  });
+
+  it('calculates totalBags, totalWeightKg, and per-kg GST amounts accurately', () => {
+    const result = calculateInvoice({
+      mode: 'GST_TAX_INVOICE',
+      supplierStateCode: '06',
+      placeOfSupplyStateCode: '06',
+      roundOffEnabled: true,
+      lines: [
+        {
+          description: 'Seed Lot A',
+          hsnSac: '1209',
+          quantity: 2.5,
+          bagSizeKg: 1.5,
+          unit: 'Bags',
+          ratePaise: 20000, // 3.75 kg * Rs 200/kg = Rs 750
+          gstRate: 18,
+        },
+        {
+          description: 'Seed Lot B',
+          hsnSac: '1209',
+          quantity: 4,
+          bagSizeKg: 25,
+          unit: 'Bags',
+          ratePaise: 5000, // 100 kg * Rs 50/kg = Rs 5000
+          gstRate: 5,
+        },
+      ],
+    });
+
+    expect(result.totalBags).toBe(6.5);
+    expect(result.totalWeightKg).toBe(103.75);
+    expect(result.taxableValuePaise).toBe(575000);
     expect(result.cgstPaise + result.sgstPaise).toBe(result.totalTaxPaise);
     expect(result.grandTotalPaise % 100).toBe(0);
   });

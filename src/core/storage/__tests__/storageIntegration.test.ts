@@ -27,17 +27,17 @@ function makeValidGstin(stateCode = '06'): string {
 }
 
 describe('SQLite Storage & Transaction Integration Tests', () => {
-  it('runs migrations idempotently', async () => {
+  it('runs migrations idempotently through v2', async () => {
     const { db, close } = await createTestSqliteDb();
     try {
       const v1 = await runMigrations(db);
       const v2 = await runMigrations(db);
-      expect(v1).toBe(1);
-      expect(v2).toBe(1);
+      expect(v1).toBe(2);
+      expect(v2).toBe(2);
       const rows = await db.getAllAsync<{ version: number }>(
         'SELECT version FROM schema_migrations;'
       );
-      expect(rows).toHaveLength(1);
+      expect(rows).toHaveLength(2);
     } finally {
       close();
     }
@@ -90,7 +90,8 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
         name: 'Mustard Seed 1Kg',
         description: 'Mustard Seed Pack 1Kg',
         hsnSac: '1205',
-        unit: 'Pkt',
+        unit: 'Bags',
+        defaultBagSizeKg: 1.5,
         defaultRatePaise: 45000,
         defaultGstRate: 5,
         isActive: true,
@@ -116,9 +117,9 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
         reverseCharge: false,
         deliveryNote: '',
         paymentTerms: 'Cash',
-        buyerOrderNo: '',
+        buyerOrderNo: 'HR-35-AB-1234',
         dispatchDocNo: '',
-        dispatchedThrough: '',
+        dispatchedThrough: 'Tempo',
         destination: 'Narnaul',
         invoiceDiscountType: 'FIXED',
         invoiceDiscountValue: 0,
@@ -130,6 +131,7 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
             description: product.description,
             hsnSac: product.hsnSac,
             quantity: 2,
+            bagSizeKg: product.defaultBagSizeKg,
             unit: product.unit,
             ratePaise: product.defaultRatePaise,
             discountType: 'FIXED',
@@ -140,8 +142,11 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
       });
 
       expect(gstInv1.invoiceNumber).toBe('RMG/26-27/0001');
-      expect(gstInv1.cgstPaise).toBe(2250);
-      expect(gstInv1.sgstPaise).toBe(2250);
+      expect(gstInv1.totalBags).toBe(2);
+      expect(gstInv1.totalWeightKg).toBe(3);
+      expect(gstInv1.taxableValuePaise).toBe(135000); // 2 * 1.5 * 450 = 1350
+      expect(gstInv1.cgstPaise).toBe(3375);
+      expect(gstInv1.sgstPaise).toBe(3375);
 
       const nonGstInv1 = await invoicesRepo.issueInvoice(db, {
         mode: 'NON_GST_COMMERCIAL',
@@ -231,6 +236,8 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
         lines: dupDraft.lines,
       });
       expect(gstInv2.invoiceNumber).toBe('RMG/26-27/0002');
+      expect(gstInv2.totalBags).toBe(2);
+      expect(gstInv2.totalWeightKg).toBe(3);
     } finally {
       close();
     }

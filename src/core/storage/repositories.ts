@@ -380,6 +380,7 @@ interface ProductRow {
   description: string;
   hsn_sac: string;
   unit: string;
+  default_bag_size_kg: number;
   default_rate_paise: number;
   default_gst_rate: number;
   is_active: number;
@@ -394,6 +395,7 @@ function mapProductRow(r: ProductRow): Product {
     description: r.description,
     hsnSac: r.hsn_sac,
     unit: r.unit,
+    defaultBagSizeKg: r.default_bag_size_kg ?? 1,
     defaultRatePaise: r.default_rate_paise,
     defaultGstRate: r.default_gst_rate,
     isActive: r.is_active === 1,
@@ -440,15 +442,20 @@ export const productsRepo = {
     const id = input.id || createId('prd');
     const existing = input.id ? await this.getById(db, input.id) : null;
     const createdAt = existing?.createdAt ?? now;
+    const bagSize =
+      input.defaultBagSizeKg > 0 && Number.isFinite(input.defaultBagSizeKg)
+        ? input.defaultBagSizeKg
+        : 1;
     await db.runAsync(
       `INSERT INTO products (
-        id, name, description, hsn_sac, unit, default_rate_paise, default_gst_rate, is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, name, description, hsn_sac, unit, default_bag_size_kg, default_rate_paise, default_gst_rate, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         description = excluded.description,
         hsn_sac = excluded.hsn_sac,
         unit = excluded.unit,
+        default_bag_size_kg = excluded.default_bag_size_kg,
         default_rate_paise = excluded.default_rate_paise,
         default_gst_rate = excluded.default_gst_rate,
         is_active = excluded.is_active,
@@ -458,7 +465,8 @@ export const productsRepo = {
         input.name.trim(),
         input.description.trim(),
         input.hsnSac.trim(),
-        input.unit.trim() || 'Nos',
+        input.unit.trim() || 'Bags',
+        bagSize,
         Math.round(input.defaultRatePaise),
         input.defaultGstRate,
         input.isActive ? 1 : 0,
@@ -468,6 +476,7 @@ export const productsRepo = {
     );
     return {
       ...input,
+      defaultBagSizeKg: bagSize,
       id,
       createdAt,
       updatedAt: now,
@@ -505,6 +514,7 @@ export interface InvoiceDraftInput {
     description: string;
     hsnSac: string;
     quantity: number;
+    bagSizeKg?: number;
     unit: string;
     ratePaise: number;
     discountType: DiscountType;
@@ -538,6 +548,8 @@ interface InvoiceRow {
   invoice_discount_type: DiscountType;
   invoice_discount_value: number;
   round_off_enabled: number;
+  total_bags: number;
+  total_weight_kg: number;
   gross_subtotal_paise: number;
   discount_paise: number;
   taxable_value_paise: number;
@@ -567,6 +579,8 @@ interface InvoiceLineRow {
   description: string;
   hsn_sac: string;
   quantity: number;
+  bag_size_kg: number;
+  total_weight_kg: number;
   unit: string;
   rate_paise: number;
   discount_type: DiscountType;
@@ -581,6 +595,7 @@ interface InvoiceLineRow {
 }
 
 function mapInvoiceLineRow(r: InvoiceLineRow): InvoiceLineRecord {
+  const bagSizeKg = r.bag_size_kg ?? 1;
   return {
     id: r.id,
     invoiceId: r.invoice_id,
@@ -589,6 +604,8 @@ function mapInvoiceLineRow(r: InvoiceLineRow): InvoiceLineRecord {
     description: r.description,
     hsnSac: r.hsn_sac,
     quantity: r.quantity,
+    bagSizeKg,
+    totalWeightKg: r.total_weight_kg ?? r.quantity * bagSizeKg,
     unit: r.unit,
     ratePaise: r.rate_paise,
     discountType: r.discount_type,
@@ -629,6 +646,8 @@ function mapInvoiceRow(row: InvoiceRow, lines: InvoiceLineRecord[]): InvoiceReco
     invoiceDiscountType: row.invoice_discount_type,
     invoiceDiscountValue: row.invoice_discount_value,
     roundOffEnabled: row.round_off_enabled === 1,
+    totalBags: row.total_bags ?? lines.reduce((s, l) => s + l.quantity, 0),
+    totalWeightKg: row.total_weight_kg ?? lines.reduce((s, l) => s + l.totalWeightKg, 0),
     grossSubtotalPaise: row.gross_subtotal_paise,
     discountPaise: row.discount_paise,
     taxableValuePaise: row.taxable_value_paise,
@@ -671,6 +690,7 @@ function buildCalculationInput(
       description: l.description,
       hsnSac: l.hsnSac,
       quantity: l.quantity,
+      bagSizeKg: l.bagSizeKg ?? 1,
       unit: l.unit,
       ratePaise: l.ratePaise,
       discountType: l.discountType,
@@ -776,11 +796,12 @@ export const invoicesRepo = {
           place_of_supply_state, place_of_supply_code, reverse_charge, delivery_note,
           payment_terms, buyer_order_no, dispatch_doc_no, dispatched_through, destination,
           invoice_discount_type, invoice_discount_value, round_off_enabled,
+          total_bags, total_weight_kg,
           gross_subtotal_paise, discount_paise, taxable_value_paise,
           cgst_paise, sgst_paise, igst_paise, cess_paise, round_off_paise,
           grand_total_paise, amount_in_words, notes, pdf_uri, pdf_generated_at,
           pdf_generation_error, cancelled_at, cancellation_reason, created_at, updated_at, issued_at
-        ) VALUES (?, NULL, ?, ?, NULL, ?, 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)
+        ) VALUES (?, NULL, ?, ?, NULL, ?, 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)
         ON CONFLICT(id) DO UPDATE SET
           series = excluded.series,
           financial_year = excluded.financial_year,
@@ -802,6 +823,8 @@ export const invoicesRepo = {
           invoice_discount_type = excluded.invoice_discount_type,
           invoice_discount_value = excluded.invoice_discount_value,
           round_off_enabled = excluded.round_off_enabled,
+          total_bags = excluded.total_bags,
+          total_weight_kg = excluded.total_weight_kg,
           gross_subtotal_paise = excluded.gross_subtotal_paise,
           discount_paise = excluded.discount_paise,
           taxable_value_paise = excluded.taxable_value_paise,
@@ -836,6 +859,8 @@ export const invoicesRepo = {
           draft.invoiceDiscountType,
           draft.invoiceDiscountValue,
           draft.roundOffEnabled ? 1 : 0,
+          calc.totalBags,
+          calc.totalWeightKg,
           calc.grossSubtotalPaise,
           calc.totalDiscountPaise,
           calc.taxableValuePaise,
@@ -859,10 +884,10 @@ export const invoicesRepo = {
         const lineId = line.id || createId('lin');
         await tx.runAsync(
           `INSERT INTO invoice_lines (
-            id, invoice_id, sort_order, product_id, description, hsn_sac, quantity, unit,
+            id, invoice_id, sort_order, product_id, description, hsn_sac, quantity, bag_size_kg, total_weight_kg, unit,
             rate_paise, discount_type, discount_value, discount_paise, taxable_value_paise,
             gst_rate, cgst_paise, sgst_paise, igst_paise, line_total_paise
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           [
             lineId,
             invoiceId,
@@ -871,6 +896,8 @@ export const invoicesRepo = {
             line.description,
             line.hsnSac,
             line.quantity,
+            line.bagSizeKg,
+            line.totalWeightKg,
             line.unit,
             line.ratePaise,
             raw.discountType,
@@ -986,11 +1013,12 @@ export const invoicesRepo = {
           place_of_supply_state, place_of_supply_code, reverse_charge, delivery_note,
           payment_terms, buyer_order_no, dispatch_doc_no, dispatched_through, destination,
           invoice_discount_type, invoice_discount_value, round_off_enabled,
+          total_bags, total_weight_kg,
           gross_subtotal_paise, discount_paise, taxable_value_paise,
           cgst_paise, sgst_paise, igst_paise, cess_paise, round_off_paise,
           grand_total_paise, amount_in_words, notes, pdf_uri, pdf_generated_at,
           pdf_generation_error, cancelled_at, cancellation_reason, created_at, updated_at, issued_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'ISSUED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, 'ISSUED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           invoice_number = excluded.invoice_number,
           series = excluded.series,
@@ -1015,6 +1043,8 @@ export const invoicesRepo = {
           invoice_discount_type = excluded.invoice_discount_type,
           invoice_discount_value = excluded.invoice_discount_value,
           round_off_enabled = excluded.round_off_enabled,
+          total_bags = excluded.total_bags,
+          total_weight_kg = excluded.total_weight_kg,
           gross_subtotal_paise = excluded.gross_subtotal_paise,
           discount_paise = excluded.discount_paise,
           taxable_value_paise = excluded.taxable_value_paise,
@@ -1052,6 +1082,8 @@ export const invoicesRepo = {
           draft.invoiceDiscountType,
           draft.invoiceDiscountValue,
           draft.roundOffEnabled ? 1 : 0,
+          calc.totalBags,
+          calc.totalWeightKg,
           calc.grossSubtotalPaise,
           calc.totalDiscountPaise,
           calc.taxableValuePaise,
@@ -1076,10 +1108,10 @@ export const invoicesRepo = {
         const lineId = line.id || createId('lin');
         await tx.runAsync(
           `INSERT INTO invoice_lines (
-            id, invoice_id, sort_order, product_id, description, hsn_sac, quantity, unit,
+            id, invoice_id, sort_order, product_id, description, hsn_sac, quantity, bag_size_kg, total_weight_kg, unit,
             rate_paise, discount_type, discount_value, discount_paise, taxable_value_paise,
             gst_rate, cgst_paise, sgst_paise, igst_paise, line_total_paise
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           [
             lineId,
             invoiceId,
@@ -1088,6 +1120,8 @@ export const invoicesRepo = {
             line.description,
             line.hsnSac,
             line.quantity,
+            line.bagSizeKg,
+            line.totalWeightKg,
             line.unit,
             line.ratePaise,
             raw.discountType,
@@ -1174,6 +1208,7 @@ export const invoicesRepo = {
         description: l.description,
         hsnSac: l.hsnSac,
         quantity: l.quantity,
+        bagSizeKg: l.bagSizeKg,
         unit: l.unit,
         ratePaise: l.ratePaise,
         discountType: l.discountType,

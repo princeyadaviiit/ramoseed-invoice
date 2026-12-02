@@ -151,14 +151,15 @@ export async function restoreBackupPayloadToDatabase(
     for (const pr of payload.products) {
       await tx.runAsync(
         `INSERT INTO products (
-          id, name, description, hsn_sac, unit, default_rate_paise, default_gst_rate, is_active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          id, name, description, hsn_sac, unit, default_bag_size_kg, default_rate_paise, default_gst_rate, is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           pr.id,
           pr.name,
           pr.description,
           pr.hsnSac,
           pr.unit,
+          pr.defaultBagSizeKg ?? 1,
           pr.defaultRatePaise,
           pr.defaultGstRate,
           pr.isActive ? 1 : 0,
@@ -188,11 +189,12 @@ export async function restoreBackupPayloadToDatabase(
           place_of_supply_state, place_of_supply_code, reverse_charge, delivery_note,
           payment_terms, buyer_order_no, dispatch_doc_no, dispatched_through, destination,
           invoice_discount_type, invoice_discount_value, round_off_enabled,
+          total_bags, total_weight_kg,
           gross_subtotal_paise, discount_paise, taxable_value_paise,
           cgst_paise, sgst_paise, igst_paise, cess_paise, round_off_paise,
           grand_total_paise, amount_in_words, notes, pdf_uri, pdf_generated_at,
           pdf_generation_error, cancelled_at, cancellation_reason, created_at, updated_at, issued_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           inv.id,
           inv.invoiceNumber,
@@ -218,6 +220,12 @@ export async function restoreBackupPayloadToDatabase(
           inv.invoiceDiscountType,
           inv.invoiceDiscountValue,
           inv.roundOffEnabled ? 1 : 0,
+          inv.totalBags ?? inv.lines.reduce((s, l) => s + l.quantity, 0),
+          inv.totalWeightKg ??
+            inv.lines.reduce(
+              (s, l) => s + (l.totalWeightKg ?? l.quantity * (l.bagSizeKg ?? 1)),
+              0
+            ),
           inv.grossSubtotalPaise,
           inv.discountPaise,
           inv.taxableValuePaise,
@@ -241,12 +249,14 @@ export async function restoreBackupPayloadToDatabase(
       );
 
       for (const line of inv.lines) {
+        const lineBagSize = line.bagSizeKg ?? 1;
+        const lineWeight = line.totalWeightKg ?? line.quantity * lineBagSize;
         await tx.runAsync(
           `INSERT INTO invoice_lines (
-            id, invoice_id, sort_order, product_id, description, hsn_sac, quantity, unit,
+            id, invoice_id, sort_order, product_id, description, hsn_sac, quantity, bag_size_kg, total_weight_kg, unit,
             rate_paise, discount_type, discount_value, discount_paise, taxable_value_paise,
             gst_rate, cgst_paise, sgst_paise, igst_paise, line_total_paise
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           [
             line.id,
             inv.id,
@@ -255,6 +265,8 @@ export async function restoreBackupPayloadToDatabase(
             line.description,
             line.hsnSac,
             line.quantity,
+            lineBagSize,
+            lineWeight,
             line.unit,
             line.ratePaise,
             line.discountType,

@@ -172,6 +172,27 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'add_bag_size_and_weight_totals',
+    upSql: `
+      ALTER TABLE products ADD COLUMN default_bag_size_kg REAL NOT NULL DEFAULT 1;
+      ALTER TABLE invoice_lines ADD COLUMN bag_size_kg REAL NOT NULL DEFAULT 1;
+      ALTER TABLE invoice_lines ADD COLUMN total_weight_kg REAL NOT NULL DEFAULT 0;
+      ALTER TABLE invoices ADD COLUMN total_bags REAL NOT NULL DEFAULT 0;
+      ALTER TABLE invoices ADD COLUMN total_weight_kg REAL NOT NULL DEFAULT 0;
+
+      UPDATE invoice_lines
+      SET total_weight_kg = quantity * bag_size_kg
+      WHERE total_weight_kg = 0;
+
+      UPDATE invoices
+      SET
+        total_bags = COALESCE((SELECT SUM(quantity) FROM invoice_lines WHERE invoice_lines.invoice_id = invoices.id), 0),
+        total_weight_kg = COALESCE((SELECT SUM(total_weight_kg) FROM invoice_lines WHERE invoice_lines.invoice_id = invoices.id), 0)
+      WHERE total_bags = 0 AND total_weight_kg = 0;
+    `,
+  },
 ];
 
 export async function runMigrations(db: DbAdapter): Promise<number> {

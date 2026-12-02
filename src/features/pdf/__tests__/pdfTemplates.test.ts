@@ -112,20 +112,29 @@ function buildSampleInvoice(
     description: `Hybrid Seed Variety #${idx + 1} (5 Kg Pack) <Special & Tested>`,
     hsnSac: idx % 2 === 0 ? '1209' : '3808',
     quantity: idx + 1,
+    bagSizeKg: 1.5,
+    totalWeightKg: (idx + 1) * 1.5,
     unit: 'Bags',
     ratePaise: 50000,
     discountType: 'FIXED' as const,
     discountValue: 0,
     discountPaise: 0,
-    taxableValuePaise: (idx + 1) * 50000,
+    taxableValuePaise: Math.round((idx + 1) * 1.5 * 50000),
     gstRate: mode === 'GST_TAX_INVOICE' ? (idx % 2 === 0 ? 0 : 18) : 0,
     cgstPaise:
-      mode === 'GST_TAX_INVOICE' && idx % 2 === 1 ? Math.round((idx + 1) * 50000 * 0.09) : 0,
+      mode === 'GST_TAX_INVOICE' && idx % 2 === 1
+        ? Math.round((idx + 1) * 1.5 * 50000 * 0.09)
+        : 0,
     sgstPaise:
-      mode === 'GST_TAX_INVOICE' && idx % 2 === 1 ? Math.round((idx + 1) * 50000 * 0.09) : 0,
+      mode === 'GST_TAX_INVOICE' && idx % 2 === 1
+        ? Math.round((idx + 1) * 1.5 * 50000 * 0.09)
+        : 0,
     igstPaise: 0,
-    lineTotalPaise: (idx + 1) * 50000,
+    lineTotalPaise: Math.round((idx + 1) * 1.5 * 50000),
   }));
+
+  const totalBags = lines.reduce((s, l) => s + l.quantity, 0);
+  const totalWeightKg = lines.reduce((s, l) => s + l.totalWeightKg, 0);
 
   return {
     id: 'inv_sample',
@@ -154,13 +163,15 @@ function buildSampleInvoice(
     reverseCharge: false,
     deliveryNote: 'DN-101',
     paymentTerms: 'Immediate',
-    buyerOrderNo: 'PO-2026-09',
+    buyerOrderNo: 'HR-35-AB-1234',
     dispatchDocNo: 'LR-882',
-    dispatchedThrough: 'Road Transport',
+    dispatchedThrough: 'Truck',
     destination: 'Rewari',
     invoiceDiscountType: 'FIXED',
     invoiceDiscountValue: 0,
     roundOffEnabled: true,
+    totalBags,
+    totalWeightKg,
     grossSubtotalPaise: 150000,
     discountPaise: 0,
     taxableValuePaise: 150000,
@@ -193,6 +204,19 @@ describe('PDF HTML templates & persistence integration', () => {
       logoDataUri: 'data:image/png;base64,AAAA',
     });
     expect(html).toContain('TAX INVOICE');
+    expect(html).toContain('Vehicle Number');
+    expect(html).toContain('HR-35-AB-1234');
+    expect(html).toContain('Transport Mode');
+    expect(html).toContain('Truck');
+    expect(html).toContain('Qty (Bags)');
+    expect(html).toContain('Bag Size (Kg)');
+    expect(html).toContain('Rate / Kg');
+    expect(html).toContain('10 Bags');
+    expect(html).toContain('15 Kg');
+    expect(html).not.toContain('Disc.');
+    expect(html).not.toContain('Less: Discount');
+    expect(html).not.toContain('Dispatched Through');
+    expect(html).not.toContain("Buyer's Order No.");
     expect(html).toContain('06AABCU9603R1Z5');
     expect(html).toContain('CGST');
     expect(html).toContain('SGST');

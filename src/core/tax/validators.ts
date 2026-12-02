@@ -102,7 +102,14 @@ function validateCommonFields(
     if (line.quantity <= 0) {
       issues.push({
         field: `lines[${index}].quantity`,
-        message: `Line ${row}: quantity must be greater than zero.`,
+        message: `Line ${row}: quantity (bags) must be greater than zero.`,
+        severity: 'error',
+      });
+    }
+    if (line.bagSizeKg <= 0) {
+      issues.push({
+        field: `lines[${index}].bagSizeKg`,
+        message: `Line ${row}: bag size (in kg) must be greater than zero.`,
         severity: 'error',
       });
     }

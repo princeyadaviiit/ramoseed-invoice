@@ -23,7 +23,6 @@ import {
 } from '@/core/storage';
 import {
   calculateInvoice,
-  DiscountType,
   formatINR,
   getFinancialYear,
   InvoiceMode,
@@ -52,10 +51,9 @@ interface EditableLine {
   description: string;
   hsnSac: string;
   quantityText: string;
+  bagSizeText: string;
   unit: string;
   rateText: string;
-  discountType: DiscountType;
-  discountText: string;
   gstRateText: string;
 }
 
@@ -66,35 +64,29 @@ function createBlankLine(): EditableLine {
     description: '',
     hsnSac: '',
     quantityText: '1',
+    bagSizeText: '1',
     unit: 'Bags',
     rateText: '0',
-    discountType: 'FIXED',
-    discountText: '0',
     gstRateText: '0',
   };
 }
 
 function parseEditableLine(line: EditableLine) {
   const quantity = Number(line.quantityText || '0');
+  const bagSizeKg = Number(line.bagSizeText || '0');
   const ratePaise = rupeesToPaise(line.rateText || '0');
   const gstRate = Number(line.gstRateText || '0');
-  const rawDisc = Number(line.discountText || '0');
-  const discountValue =
-    line.discountType === 'FIXED'
-      ? rupeesToPaise(line.discountText || '0')
-      : Number.isFinite(rawDisc)
-        ? rawDisc
-        : 0;
   return {
     id: line.id,
     productId: line.productId,
     description: line.description,
     hsnSac: line.hsnSac,
     quantity: Number.isFinite(quantity) && quantity >= 0 ? quantity : 0,
-    unit: line.unit || 'Nos',
+    bagSizeKg: Number.isFinite(bagSizeKg) && bagSizeKg >= 0 ? bagSizeKg : 0,
+    unit: 'Bags',
     ratePaise,
-    discountType: line.discountType,
-    discountValue,
+    discountType: 'FIXED' as const,
+    discountValue: 0,
     gstRate: Number.isFinite(gstRate) && gstRate >= 0 ? gstRate : 0,
   };
 }
@@ -134,14 +126,12 @@ export default function InvoiceEditorScreen() {
   const [destination, setDestination] = useState('');
   const [notes, setNotes] = useState('');
 
-  const [invoiceDiscountType, setInvoiceDiscountType] = useState<DiscountType>('FIXED');
-  const [invoiceDiscountText, setInvoiceDiscountText] = useState('0');
   const [roundOffEnabled, setRoundOffEnabled] = useState(
     settings?.defaultRoundOffEnabled ?? true
   );
 
   const [lines, setLines] = useState<EditableLine[]>([createBlankLine()]);
-  const [showMeta, setShowMeta] = useState(false);
+  const [showMeta, setShowMeta] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const [parties, setParties] = useState<Party[]>([]);
@@ -197,12 +187,6 @@ export default function InvoiceEditorScreen() {
       setDispatchedThrough(inv.dispatchedThrough);
       setDestination(inv.destination);
       setNotes(inv.notes);
-      setInvoiceDiscountType(inv.invoiceDiscountType);
-      setInvoiceDiscountText(
-        inv.invoiceDiscountType === 'FIXED'
-          ? paiseToRupeesFixed(inv.invoiceDiscountValue)
-          : String(inv.invoiceDiscountValue)
-      );
       setRoundOffEnabled(inv.roundOffEnabled);
       if (inv.lines.length > 0) {
         setLines(
@@ -212,13 +196,9 @@ export default function InvoiceEditorScreen() {
             description: l.description,
             hsnSac: l.hsnSac,
             quantityText: String(l.quantity),
-            unit: l.unit,
+            bagSizeText: String(l.bagSizeKg ?? 1),
+            unit: 'Bags',
             rateText: paiseToRupeesFixed(l.ratePaise),
-            discountType: l.discountType,
-            discountText:
-              l.discountType === 'FIXED'
-                ? paiseToRupeesFixed(l.discountValue)
-                : String(l.discountValue),
             gstRateText: String(l.gstRate),
           }))
         );
@@ -229,21 +209,13 @@ export default function InvoiceEditorScreen() {
   const parsedLines = useMemo(() => lines.map(parseEditableLine), [lines]);
 
   const calculation = useMemo(() => {
-    const rawInvDisc = Number(invoiceDiscountText || '0');
-    const invoiceDiscountValue =
-      invoiceDiscountType === 'FIXED'
-        ? rupeesToPaise(invoiceDiscountText || '0')
-        : Number.isFinite(rawInvDisc)
-          ? rawInvDisc
-          : 0;
-
     return calculateInvoice({
       mode,
       supplierStateCode: profile?.stateCode ?? '',
       placeOfSupplyStateCode: placeOfSupplyCode || buyerStateCode || profile?.stateCode || '',
       reverseCharge,
-      invoiceDiscountType,
-      invoiceDiscountValue,
+      invoiceDiscountType: 'FIXED',
+      invoiceDiscountValue: 0,
       roundOffEnabled,
       lines: parsedLines,
     });
@@ -253,8 +225,6 @@ export default function InvoiceEditorScreen() {
     placeOfSupplyCode,
     buyerStateCode,
     reverseCharge,
-    invoiceDiscountType,
-    invoiceDiscountText,
     roundOffEnabled,
     parsedLines,
   ]);
@@ -285,10 +255,9 @@ export default function InvoiceEditorScreen() {
       description: p.description || p.name,
       hsnSac: p.hsnSac,
       quantityText: '1',
-      unit: p.unit || 'Nos',
+      bagSizeText: String(p.defaultBagSizeKg ?? 1),
+      unit: 'Bags',
       rateText: paiseToRupeesFixed(p.defaultRatePaise),
-      discountType: 'FIXED',
-      discountText: '0',
       gstRateText: String(p.defaultGstRate),
     };
     setLines((prev) => {
@@ -323,7 +292,6 @@ export default function InvoiceEditorScreen() {
   };
 
   const buildDraftPayload = (): InvoiceDraftInput => {
-    const rawInvDisc = Number(invoiceDiscountText || '0');
     return {
       id: draftId,
       mode,
@@ -351,13 +319,8 @@ export default function InvoiceEditorScreen() {
       dispatchDocNo: dispatchDocNo.trim(),
       dispatchedThrough: dispatchedThrough.trim(),
       destination: destination.trim(),
-      invoiceDiscountType,
-      invoiceDiscountValue:
-        invoiceDiscountType === 'FIXED'
-          ? rupeesToPaise(invoiceDiscountText || '0')
-          : Number.isFinite(rawInvDisc)
-            ? rawInvDisc
-            : 0,
+      invoiceDiscountType: 'FIXED',
+      invoiceDiscountValue: 0,
       roundOffEnabled,
       notes: notes.trim(),
       lines: parsedLines,
@@ -401,16 +364,16 @@ export default function InvoiceEditorScreen() {
       footer={
         <View style={styles.stickyFooter}>
           <View style={styles.stickyTotalsRow}>
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.stickyLabel}>
-                {isGst ? 'Taxable + GST Total' : 'Commercial Total'}
+                {calculation.totalBags} Bags · {calculation.totalWeightKg} Kg Total
               </Text>
               <Text style={styles.stickySub}>
                 {isGst
                   ? calculation.supplyTaxType === 'INTRA_STATE'
                     ? `CGST ${formatINR(calculation.cgstPaise)} + SGST ${formatINR(calculation.sgstPaise)}`
                     : `IGST ${formatINR(calculation.igstPaise)}`
-                  : 'No GST charged'}
+                  : 'Commercial Total (No GST)'}
               </Text>
             </View>
             <Text style={styles.stickyAmount}>{formatINR(calculation.grandTotalPaise)}</Text>
@@ -670,60 +633,6 @@ export default function InvoiceEditorScreen() {
                     placeholder="HSN/SAC"
                   />
                 </View>
-                <View style={styles.col}>
-                  <InputField
-                    label="Unit"
-                    value={line.unit}
-                    onChangeText={(v) => updateLine(line.id, { unit: v })}
-                    placeholder="Bags / Kg"
-                  />
-                </View>
-              </View>
-
-              <View style={styles.row2}>
-                <View style={styles.col}>
-                  <InputField
-                    label="Quantity"
-                    keyboardType="decimal-pad"
-                    value={line.quantityText}
-                    onChangeText={(v) => updateLine(line.id, { quantityText: v })}
-                  />
-                </View>
-                <View style={styles.col}>
-                  <InputField
-                    label="Rate (₹)"
-                    keyboardType="decimal-pad"
-                    value={line.rateText}
-                    onChangeText={(v) => updateLine(line.id, { rateText: v })}
-                  />
-                </View>
-              </View>
-
-              <View style={styles.row2}>
-                <View style={styles.col}>
-                  <View style={styles.discLabelRow}>
-                    <Text style={styles.fieldLabel}>Discount</Text>
-                    <Pressable
-                      onPress={() =>
-                        updateLine(line.id, {
-                          discountType: line.discountType === 'FIXED' ? 'PERCENT' : 'FIXED',
-                        })
-                      }
-                    >
-                      <Text style={styles.toggleLink}>
-                        {line.discountType === 'FIXED'
-                          ? '₹ Fixed (Switch %)'
-                          : '% Pct (Switch ₹)'}
-                      </Text>
-                    </Pressable>
-                  </View>
-                  <TextInput
-                    keyboardType="decimal-pad"
-                    value={line.discountText}
-                    onChangeText={(v) => updateLine(line.id, { discountText: v })}
-                    style={styles.inlineInput}
-                  />
-                </View>
                 {isGst ? (
                   <View style={styles.col}>
                     <InputField
@@ -736,10 +645,40 @@ export default function InvoiceEditorScreen() {
                 ) : null}
               </View>
 
+              <View style={styles.row2}>
+                <View style={styles.col}>
+                  <InputField
+                    label="Qty (Bags)"
+                    keyboardType="decimal-pad"
+                    value={line.quantityText}
+                    onChangeText={(v) => updateLine(line.id, { quantityText: v })}
+                    placeholder="e.g. 10 or 2.5"
+                  />
+                </View>
+                <View style={styles.col}>
+                  <InputField
+                    label="Bag Size (in Kg)"
+                    keyboardType="decimal-pad"
+                    value={line.bagSizeText}
+                    onChangeText={(v) => updateLine(line.id, { bagSizeText: v })}
+                    placeholder="e.g. 1.5 or 50"
+                  />
+                </View>
+              </View>
+
+              <InputField
+                label="Rate per Kg (₹/Kg)"
+                keyboardType="decimal-pad"
+                value={line.rateText}
+                onChangeText={(v) => updateLine(line.id, { rateText: v })}
+                placeholder="0.00"
+              />
+
               {calcLine ? (
                 <View style={styles.lineSummaryBar}>
                   <Text style={styles.lineSummaryText}>
-                    {isGst ? 'Taxable: ' : 'Amount: '}
+                    {calcLine.quantity} Bags × {calcLine.bagSizeKg} Kg ={' '}
+                    {calcLine.totalWeightKg} Kg · {isGst ? 'Taxable: ' : 'Amount: '}
                     {formatINR(calcLine.taxableValuePaise)}
                     {isGst && calcLine.totalTaxPaise > 0
                       ? ` · Tax: ${formatINR(calcLine.totalTaxPaise)}`
@@ -757,47 +696,23 @@ export default function InvoiceEditorScreen() {
 
       <Card>
         <SectionTitle
-          title="Dispatch, Discount & Notes"
+          title="Transport, Dispatch & Notes"
           right={
             <Button
-              label={showMeta ? 'Hide Dispatch' : 'Show Dispatch'}
+              label={showMeta ? 'Hide Details' : 'Show Details'}
               variant="ghost"
               compact
               onPress={() => setShowMeta(!showMeta)}
             />
           }
         />
-        <View style={styles.row2}>
-          <View style={styles.col}>
-            <View style={styles.discLabelRow}>
-              <Text style={styles.fieldLabel}>Invoice Discount</Text>
-              <Pressable
-                onPress={() =>
-                  setInvoiceDiscountType((t) => (t === 'FIXED' ? 'PERCENT' : 'FIXED'))
-                }
-              >
-                <Text style={styles.toggleLink}>
-                  {invoiceDiscountType === 'FIXED' ? '₹ Fixed' : '% Pct'}
-                </Text>
-              </Pressable>
-            </View>
-            <TextInput
-              keyboardType="decimal-pad"
-              value={invoiceDiscountText}
-              onChangeText={setInvoiceDiscountText}
-              style={styles.inlineInput}
-            />
-          </View>
-          <View style={[styles.col, { justifyContent: 'center' }]}>
-            <View style={styles.switchRow}>
-              <Text style={styles.fieldLabel}>Round Off (₹1)</Text>
-              <Switch
-                value={roundOffEnabled}
-                onValueChange={setRoundOffEnabled}
-                trackColor={{ true: Palette.brandGreen, false: Palette.border }}
-              />
-            </View>
-          </View>
+        <View style={styles.switchRow}>
+          <Text style={styles.fieldLabel}>Round Off Total (nearest ₹1)</Text>
+          <Switch
+            value={roundOffEnabled}
+            onValueChange={setRoundOffEnabled}
+            trackColor={{ true: Palette.brandGreen, false: Palette.border }}
+          />
         </View>
 
         {isGst ? (
@@ -813,6 +728,25 @@ export default function InvoiceEditorScreen() {
 
         {showMeta ? (
           <>
+            <View style={styles.row2}>
+              <View style={styles.col}>
+                <InputField
+                  label="Transport Mode"
+                  value={dispatchedThrough}
+                  onChangeText={setDispatchedThrough}
+                  placeholder="e.g. Truck / Tempo / Self"
+                />
+              </View>
+              <View style={styles.col}>
+                <InputField
+                  label="Vehicle Number"
+                  autoCapitalize="characters"
+                  value={buyerOrderNo}
+                  onChangeText={setBuyerOrderNo}
+                  placeholder="e.g. HR-35-AB-1234"
+                />
+              </View>
+            </View>
             <View style={styles.row2}>
               <View style={styles.col}>
                 <InputField
@@ -832,25 +766,9 @@ export default function InvoiceEditorScreen() {
             <View style={styles.row2}>
               <View style={styles.col}>
                 <InputField
-                  label="Buyer's Order No."
-                  value={buyerOrderNo}
-                  onChangeText={setBuyerOrderNo}
-                />
-              </View>
-              <View style={styles.col}>
-                <InputField
                   label="Dispatch Doc No."
                   value={dispatchDocNo}
                   onChangeText={setDispatchDocNo}
-                />
-              </View>
-            </View>
-            <View style={styles.row2}>
-              <View style={styles.col}>
-                <InputField
-                  label="Dispatched Through"
-                  value={dispatchedThrough}
-                  onChangeText={setDispatchedThrough}
                 />
               </View>
               <View style={styles.col}>
@@ -958,7 +876,7 @@ export default function InvoiceEditorScreen() {
               <Pressable onPress={() => addProductLine(item)} style={styles.pickerListRow}>
                 <Text style={styles.pickerItemTitle}>{item.name}</Text>
                 <Text style={styles.pickerItemSub}>
-                  {formatINR(item.defaultRatePaise)} / {item.unit}
+                  {formatINR(item.defaultRatePaise)} / Kg · {item.defaultBagSizeKg ?? 1} Kg/Bag
                   {item.hsnSac ? ` · HSN ${item.hsnSac}` : ''}
                   {isGst ? ` · ${item.defaultGstRate}% GST` : ''}
                 </Text>

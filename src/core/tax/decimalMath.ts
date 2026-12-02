@@ -1,9 +1,11 @@
 /**
- * Exact decimal-safe integer arithmetic helpers for monetary values in paise.
+ * Exact decimal-safe integer arithmetic helpers for monetary values in paise
+ * and decimal material quantities/weights.
  * Avoids IEEE-754 binary floating-point rounding drift.
  */
 
-const SCALE_QUANTITY = 1000; // Up to 3 decimal places for quantities (e.g., 2.500 kg)
+const SCALE_QUANTITY = 1000; // Up to 3 decimal places for bags or bag size in kg
+const SCALE_WEIGHT = 1000000; // 1000 * 1000 micro-kg for exact bags * bagSizeKg
 const BPS_DENOMINATOR = 10000; // 100% = 10000 basis points (0.01% precision)
 
 /**
@@ -15,6 +17,13 @@ export function roundHalfUpDiv(numerator: number, denominator: number): number {
   }
   const bigNum = BigInt(Math.round(numerator));
   const bigDen = BigInt(Math.round(denominator));
+  return roundHalfUpBigInt(bigNum, bigDen);
+}
+
+function roundHalfUpBigInt(bigNum: bigint, bigDen: bigint): number {
+  if (bigDen === 0n) {
+    throw new Error('Division by zero');
+  }
   const sign = bigNum < 0n !== bigDen < 0n ? -1n : 1n;
   const absNum = bigNum < 0n ? -bigNum : bigNum;
   const absDen = bigDen < 0n ? -bigDen : bigDen;
@@ -85,12 +94,36 @@ export function quantityToMilliUnits(quantity: number): number {
 }
 
 /**
+ * Compute exact total material weight in Kg from decimal bags and decimal bagSizeKg.
+ */
+export function computeWeightKg(bags: number, bagSizeKg: number): number {
+  const milliBags = quantityToMilliUnits(bags);
+  const milliSize = quantityToMilliUnits(bagSizeKg);
+  const microKg = milliBags * milliSize;
+  return Number((microKg / SCALE_WEIGHT).toFixed(6));
+}
+
+/**
  * Multiply decimal quantity by integer ratePaise with half-up rounding to integer paise.
  */
 export function multiplyQuantityAndPaise(quantity: number, ratePaise: number): number {
   const milliQty = quantityToMilliUnits(quantity);
   const safeRate = Math.round(ratePaise);
   return roundHalfUpDiv(milliQty * safeRate, SCALE_QUANTITY);
+}
+
+/**
+ * Multiply (bags * bagSizeKg) by ratePerKgPaise with BigInt half-up rounding to integer paise.
+ */
+export function multiplyBagsWeightAndRatePaise(
+  bags: number,
+  bagSizeKg: number,
+  ratePerKgPaise: number
+): number {
+  const milliBags = BigInt(quantityToMilliUnits(bags));
+  const milliSize = BigInt(quantityToMilliUnits(bagSizeKg));
+  const safeRate = BigInt(Math.round(ratePerKgPaise));
+  return roundHalfUpBigInt(milliBags * milliSize * safeRate, BigInt(SCALE_WEIGHT));
 }
 
 /**

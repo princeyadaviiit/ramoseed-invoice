@@ -66,6 +66,7 @@ export default function InvoicePreviewScreen() {
         description: l.description,
         hsnSac: l.hsnSac,
         quantity: l.quantity,
+        bagSizeKg: l.bagSizeKg,
         unit: l.unit,
         ratePaise: l.ratePaise,
         discountType: l.discountType,
@@ -144,6 +145,7 @@ export default function InvoicePreviewScreen() {
           description: l.description,
           hsnSac: l.hsnSac,
           quantity: l.quantity,
+          bagSizeKg: l.bagSizeKg,
           unit: l.unit,
           ratePaise: l.ratePaise,
           discountType: l.discountType,
@@ -239,16 +241,25 @@ export default function InvoicePreviewScreen() {
       </Card>
 
       <Card>
-        <SectionTitle title="Buyer (Bill To)" />
+        <SectionTitle title="Buyer & Transport" />
         <Text style={styles.boldText}>{draft.buyerSnapshot.name || '—'}</Text>
         <Text style={styles.mutedText}>{draft.buyerSnapshot.billingAddress || '—'}</Text>
         {isGst && draft.buyerSnapshot.gstin ? (
           <Text style={styles.mutedText}>GSTIN: {draft.buyerSnapshot.gstin}</Text>
         ) : null}
+        {draft.dispatchedThrough || draft.buyerOrderNo ? (
+          <Text style={styles.mutedText}>
+            Transport Mode: {draft.dispatchedThrough || '—'} · Vehicle No.:{' '}
+            {draft.buyerOrderNo || '—'}
+          </Text>
+        ) : null}
       </Card>
 
       <Card>
-        <SectionTitle title={`Items (${draft.lines.length})`} />
+        <SectionTitle
+          title={`Items (${draft.lines.length})`}
+          subtitle={`${draft.totalBags} Bags · ${draft.totalWeightKg} Kg Total`}
+        />
         {draft.lines.map((l, idx) => (
           <View key={l.id} style={styles.itemRow}>
             <View style={{ flex: 1 }}>
@@ -256,7 +267,8 @@ export default function InvoicePreviewScreen() {
                 {idx + 1}. {l.description || 'Untitled'}
               </Text>
               <Text style={styles.mutedText}>
-                {l.quantity} {l.unit} × {formatINR(l.ratePaise)}
+                {l.quantity} Bags × {l.bagSizeKg} Kg = {l.totalWeightKg} Kg ·{' '}
+                {formatINR(l.ratePaise)}/Kg
                 {l.hsnSac ? ` · HSN ${l.hsnSac}` : ''}
                 {isGst ? ` · GST ${l.gstRate}%` : ''}
               </Text>

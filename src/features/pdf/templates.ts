@@ -22,6 +22,11 @@ function formatQty(qty: number): string {
   return qty.toFixed(3).replace(/\.?0+$/, '');
 }
 
+function formatWeight(weight: number): string {
+  if (Number.isInteger(weight)) return String(weight);
+  return weight.toFixed(6).replace(/\.?0+$/, '');
+}
+
 interface RateSummaryRow {
   gstRate: number;
   taxableValuePaise: number;
@@ -85,10 +90,21 @@ export function renderInvoiceHtml(
     : `<div class="logo-fallback">${escapeHtml(supplier.tradeName || 'RAMO')}</div>`;
 
   const rateSummary = isGst ? aggregateRates(invoice) : [];
+  const totalBags =
+    invoice.totalBags > 0
+      ? invoice.totalBags
+      : invoice.lines.reduce((s, l) => s + l.quantity, 0);
+  const totalWeightKg =
+    invoice.totalWeightKg > 0
+      ? invoice.totalWeightKg
+      : invoice.lines.reduce(
+          (s, l) => s + (l.totalWeightKg ?? l.quantity * (l.bagSizeKg ?? 1)),
+          0
+        );
 
   const itemRowsHtml = invoice.lines
     .map((line, index) => {
-      const discText = line.discountPaise > 0 ? formatINR(line.discountPaise, false) : '—';
+      const bagSizeKg = line.bagSizeKg ?? 1;
       if (isGst) {
         return `
           <tr>
@@ -96,10 +112,9 @@ export function renderInvoiceHtml(
             <td class="c-desc">${escapeHtml(line.description)}</td>
             <td class="c-center">${escapeHtml(line.hsnSac || '—')}</td>
             <td class="c-right">${line.gstRate}%</td>
-            <td class="c-right">${escapeHtml(formatQty(line.quantity))} ${escapeHtml(line.unit)}</td>
+            <td class="c-right">${escapeHtml(formatQty(line.quantity))} Bags</td>
+            <td class="c-right">${escapeHtml(formatWeight(bagSizeKg))} Kg</td>
             <td class="c-right">${formatINR(line.ratePaise, false)}</td>
-            <td class="c-center">${escapeHtml(line.unit)}</td>
-            <td class="c-right">${discText}</td>
             <td class="c-right bold">${formatINR(line.taxableValuePaise, false)}</td>
           </tr>
         `;
@@ -109,15 +124,34 @@ export function renderInvoiceHtml(
           <td class="c-center">${index + 1}</td>
           <td class="c-desc">${escapeHtml(line.description)}</td>
           <td class="c-center">${escapeHtml(line.hsnSac || '—')}</td>
-          <td class="c-right">${escapeHtml(formatQty(line.quantity))} ${escapeHtml(line.unit)}</td>
+          <td class="c-right">${escapeHtml(formatQty(line.quantity))} Bags</td>
+          <td class="c-right">${escapeHtml(formatWeight(bagSizeKg))} Kg</td>
           <td class="c-right">${formatINR(line.ratePaise, false)}</td>
-          <td class="c-center">${escapeHtml(line.unit)}</td>
-          <td class="c-right">${discText}</td>
           <td class="c-right bold">${formatINR(line.taxableValuePaise, false)}</td>
         </tr>
       `;
     })
     .join('');
+
+  const itemsTotalRowHtml = isGst
+    ? `
+      <tr class="items-total-row">
+        <td colspan="4" class="c-right bold">Total</td>
+        <td class="c-right bold">${escapeHtml(formatQty(totalBags))} Bags</td>
+        <td class="c-right bold">${escapeHtml(formatWeight(totalWeightKg))} Kg</td>
+        <td class="c-center muted">—</td>
+        <td class="c-right bold">${formatINR(invoice.taxableValuePaise)}</td>
+      </tr>
+    `
+    : `
+      <tr class="items-total-row">
+        <td colspan="3" class="c-right bold">Total</td>
+        <td class="c-right bold">${escapeHtml(formatQty(totalBags))} Bags</td>
+        <td class="c-right bold">${escapeHtml(formatWeight(totalWeightKg))} Kg</td>
+        <td class="c-center muted">—</td>
+        <td class="c-right bold">${formatINR(invoice.taxableValuePaise)}</td>
+      </tr>
+    `;
 
   const gstSummaryRowsHtml = isGst
     ? `
@@ -162,15 +196,6 @@ export function renderInvoiceHtml(
   const totalsRowsHtml = isGst
     ? `
       <tr>
-        <td class="t-label">Gross Subtotal</td>
-        <td class="t-val">${formatINR(invoice.grossSubtotalPaise)}</td>
-      </tr>
-      ${
-        invoice.discountPaise > 0
-          ? `<tr><td class="t-label">Less: Discount</td><td class="t-val">-${formatINR(invoice.discountPaise)}</td></tr>`
-          : ''
-      }
-      <tr>
         <td class="t-label">Taxable Value</td>
         <td class="t-val">${formatINR(invoice.taxableValuePaise)}</td>
       </tr>
@@ -204,13 +229,8 @@ export function renderInvoiceHtml(
     : `
       <tr>
         <td class="t-label">Subtotal</td>
-        <td class="t-val">${formatINR(invoice.grossSubtotalPaise)}</td>
+        <td class="t-val">${formatINR(invoice.taxableValuePaise)}</td>
       </tr>
-      ${
-        invoice.discountPaise > 0
-          ? `<tr><td class="t-label">Less: Discount</td><td class="t-val">-${formatINR(invoice.discountPaise)}</td></tr>`
-          : ''
-      }
       ${
         invoice.roundOffPaise !== 0
           ? `<tr><td class="t-label">Round Off</td><td class="t-val">${invoice.roundOffPaise > 0 ? '+' : ''}${formatINR(invoice.roundOffPaise)}</td></tr>`
@@ -407,6 +427,13 @@ export function renderInvoiceHtml(
     .items-table tr {
       break-inside: avoid;
       page-break-inside: avoid;
+    }
+    .items-total-row td {
+      background: #F3F5F2;
+      border-top: 1px solid #2C332F;
+      border-bottom: none;
+      padding: 6px 5px;
+      font-size: 10.5px;
     }
     .c-center { text-align: center !important; }
     .c-right { text-align: right !important; font-variant-numeric: tabular-nums; }
@@ -610,7 +637,7 @@ export function renderInvoiceHtml(
           </tr>
           <tr>
             <td>
-              <span class="meta-label">Buyer's Order No.</span>
+              <span class="meta-label">Vehicle Number</span>
               <span class="meta-val">${escapeHtml(invoice.buyerOrderNo || '—')}</span>
             </td>
             <td>
@@ -620,7 +647,7 @@ export function renderInvoiceHtml(
           </tr>
           <tr>
             <td>
-              <span class="meta-label">Dispatched Through</span>
+              <span class="meta-label">Transport Mode</span>
               <span class="meta-val">${escapeHtml(invoice.dispatchedThrough || '—')}</span>
             </td>
             <td>
@@ -684,31 +711,30 @@ export function renderInvoiceHtml(
           isGst
             ? `
           <tr>
-            <th class="c-center" style="width: 32px;">Sr.</th>
+            <th class="c-center" style="width: 30px;">Sr.</th>
             <th>Description of Goods / Services</th>
-            <th class="c-center" style="width: 66px;">HSN/SAC</th>
-            <th class="c-right" style="width: 46px;">GST</th>
-            <th class="c-right" style="width: 72px;">Qty</th>
-            <th class="c-right" style="width: 72px;">Rate</th>
-            <th class="c-center" style="width: 40px;">Per</th>
-            <th class="c-right" style="width: 56px;">Disc.</th>
-            <th class="c-right" style="width: 84px;">Amount</th>
+            <th class="c-center" style="width: 64px;">HSN/SAC</th>
+            <th class="c-right" style="width: 44px;">GST</th>
+            <th class="c-right" style="width: 78px;">Qty (Bags)</th>
+            <th class="c-right" style="width: 78px;">Bag Size (Kg)</th>
+            <th class="c-right" style="width: 72px;">Rate / Kg</th>
+            <th class="c-right" style="width: 86px;">Amount</th>
           </tr>`
             : `
           <tr>
-            <th class="c-center" style="width: 34px;">Sr.</th>
+            <th class="c-center" style="width: 32px;">Sr.</th>
             <th>Description of Goods / Services</th>
-            <th class="c-center" style="width: 70px;">HSN/SAC</th>
-            <th class="c-right" style="width: 76px;">Qty</th>
-            <th class="c-right" style="width: 76px;">Rate</th>
-            <th class="c-center" style="width: 44px;">Per</th>
-            <th class="c-right" style="width: 60px;">Disc.</th>
-            <th class="c-right" style="width: 90px;">Amount</th>
+            <th class="c-center" style="width: 68px;">HSN/SAC</th>
+            <th class="c-right" style="width: 84px;">Qty (Bags)</th>
+            <th class="c-right" style="width: 84px;">Bag Size (Kg)</th>
+            <th class="c-right" style="width: 78px;">Rate / Kg</th>
+            <th class="c-right" style="width: 92px;">Amount</th>
           </tr>`
         }
       </thead>
       <tbody>
         ${itemRowsHtml}
+        ${itemsTotalRowHtml}
       </tbody>
     </table>
 

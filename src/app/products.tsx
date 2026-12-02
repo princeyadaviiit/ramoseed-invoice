@@ -19,7 +19,6 @@ import { useAppContext } from '@/shared/AppProvider';
 import { FontSize, Palette, Radius, Space } from '@/shared/theme';
 import { Badge, Button, Card, EmptyState, InputField, ScreenContainer } from '@/shared/ui';
 
-const COMMON_UNITS = ['Bags', 'Kg', 'Ltr', 'Pcs', 'Box', 'Nos', 'Qtl'];
 const COMMON_GST_RATES = [0, 5, 12, 18, 28];
 
 interface ProductDraft {
@@ -28,6 +27,7 @@ interface ProductDraft {
   description: string;
   hsnSac: string;
   unit: string;
+  bagSizeText: string;
   rateText: string;
   gstRateText: string;
   isActive: boolean;
@@ -39,6 +39,7 @@ function emptyProductDraft(): ProductDraft {
     description: '',
     hsnSac: '',
     unit: 'Bags',
+    bagSizeText: '1',
     rateText: '',
     gstRateText: '0',
     isActive: true,
@@ -75,7 +76,8 @@ export default function ProductsScreen() {
       name: p.name,
       description: p.description,
       hsnSac: p.hsnSac,
-      unit: p.unit,
+      unit: p.unit || 'Bags',
+      bagSizeText: String(p.defaultBagSizeKg ?? 1),
       rateText: paiseToRupeesFixed(p.defaultRatePaise),
       gstRateText: String(p.defaultGstRate),
       isActive: p.isActive,
@@ -89,6 +91,11 @@ export default function ProductsScreen() {
       Alert.alert('Required', 'Product / item name is required.');
       return;
     }
+    const bagSizeKg = Number(draft.bagSizeText || '0');
+    if (!Number.isFinite(bagSizeKg) || bagSizeKg <= 0) {
+      Alert.alert('Invalid Bag Size', 'Enter a valid bag size in Kg (greater than 0).');
+      return;
+    }
     const gstRate = Number(draft.gstRateText || '0');
     if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100) {
       Alert.alert('Invalid GST Rate', 'Enter a valid GST rate percentage (0 to 100).');
@@ -100,7 +107,8 @@ export default function ProductsScreen() {
       name: draft.name,
       description: draft.description || draft.name,
       hsnSac: draft.hsnSac,
-      unit: draft.unit.trim() || 'Nos',
+      unit: draft.unit.trim() || 'Bags',
+      defaultBagSizeKg: bagSizeKg,
       defaultRatePaise: rupeesToPaise(draft.rateText),
       defaultGstRate: gstRate,
       isActive: draft.isActive,
@@ -163,7 +171,7 @@ export default function ProductsScreen() {
               ) : null}
               <View style={styles.footerRow}>
                 <Text style={styles.itemMeta}>
-                  {formatINR(item.defaultRatePaise)} / {item.unit}
+                  {formatINR(item.defaultRatePaise)} / Kg · {item.defaultBagSizeKg ?? 1} Kg/Bag
                   {item.hsnSac ? ` · HSN: ${item.hsnSac}` : ''}
                 </Text>
                 <Pressable onPress={() => handleDelete(item)}>
@@ -213,26 +221,16 @@ export default function ProductsScreen() {
                 placeholder="e.g. 1209 or 3808"
               />
               <InputField
-                label="Unit (UQC)"
-                value={draft.unit}
-                onChangeText={(v) => setDraft({ ...draft, unit: v })}
-                placeholder="Bags / Kg / Pcs"
+                label="Default Bag Size (in Kg)"
+                required
+                keyboardType="decimal-pad"
+                value={draft.bagSizeText}
+                onChangeText={(v) => setDraft({ ...draft, bagSizeText: v })}
+                placeholder="e.g. 1.5, 25.5, 50"
+                hint="Weight of 1 bag in Kg (supports decimals). Unit is Bags."
               />
-              <View style={styles.chipRow}>
-                {COMMON_UNITS.map((u) => (
-                  <Pressable
-                    key={u}
-                    onPress={() => setDraft({ ...draft, unit: u })}
-                    style={[styles.chip, draft.unit === u && styles.chipActive]}
-                  >
-                    <Text style={[styles.chipText, draft.unit === u && styles.chipTextActive]}>
-                      {u}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
               <InputField
-                label="Default Rate (₹)"
+                label="Default Rate per Kg (₹/Kg)"
                 keyboardType="decimal-pad"
                 value={draft.rateText}
                 onChangeText={(v) => setDraft({ ...draft, rateText: v })}

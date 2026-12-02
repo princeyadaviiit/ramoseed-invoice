@@ -53,6 +53,7 @@ export interface Product {
   description: string;
   hsnSac: string;
   unit: string;
+  defaultBagSizeKg: number;
   defaultRatePaise: number;
   defaultGstRate: number;
   isActive: boolean;
@@ -79,6 +80,8 @@ export interface InvoiceLineRecord {
   description: string;
   hsnSac: string;
   quantity: number;
+  bagSizeKg: number;
+  totalWeightKg: number;
   unit: string;
   ratePaise: number;
   discountType: DiscountType;
@@ -117,6 +120,8 @@ export interface InvoiceRecord {
   invoiceDiscountType: DiscountType;
   invoiceDiscountValue: number;
   roundOffEnabled: boolean;
+  totalBags: number;
+  totalWeightKg: number;
   grossSubtotalPaise: number;
   discountPaise: number;
   taxableValuePaise: number;

@@ -2,7 +2,8 @@ import { amountToWordsINR } from './amountToWords';
 import {
   applyBpsToPaise,
   computeRoundOffToRupee,
-  multiplyQuantityAndPaise,
+  computeWeightKg,
+  multiplyBagsWeightAndRatePaise,
   percentToBps,
   roundHalfUpDiv,
 } from './decimalMath';
@@ -62,7 +63,6 @@ function distributeInvoiceDiscount(
   // Reconcile rounding difference so sum(shares) === clampedTotalDiscount
   let diff = clampedTotalDiscount - shares.reduce((acc, v) => acc + v, 0);
   if (diff !== 0) {
-    // Adjust the line with the largest net amount that can absorb the diff
     let targetIdx = 0;
     for (let i = 1; i < n; i++) {
       if (netAfterLineDiscountPaiseList[i] > netAfterLineDiscountPaiseList[targetIdx]) {
@@ -80,7 +80,7 @@ function distributeInvoiceDiscount(
 
 /**
  * Pure financial & GST calculation engine for both GST Tax Invoice and Non-GST Commercial Invoice.
- * Uses integer paise arithmetic and never applies both CGST+SGST and IGST simultaneously.
+ * Computes line amounts using (Bags * Bag Size in Kg) * Rate per Kg with integer paise arithmetic.
  */
 export function calculateInvoice(input: InvoiceCalculationInput): InvoiceCalculationResult {
   const supplyTaxType = determineSupplyTaxType({
@@ -90,11 +90,22 @@ export function calculateInvoice(input: InvoiceCalculationInput): InvoiceCalcula
   });
 
   const baseLines = input.lines.map((line) => {
-    const grossAmountPaise = multiplyQuantityAndPaise(line.quantity, line.ratePaise);
+    const bagSizeKg =
+      line.bagSizeKg !== undefined && Number.isFinite(line.bagSizeKg) && line.bagSizeKg >= 0
+        ? line.bagSizeKg
+        : 1;
+    const totalWeightKg = computeWeightKg(line.quantity, bagSizeKg);
+    const grossAmountPaise = multiplyBagsWeightAndRatePaise(
+      line.quantity,
+      bagSizeKg,
+      line.ratePaise
+    );
     const lineDiscountPaise = computeLineDiscountPaise(grossAmountPaise, line);
     const netAfterLineDiscountPaise = Math.max(0, grossAmountPaise - lineDiscountPaise);
     return {
       line,
+      bagSizeKg,
+      totalWeightKg,
       grossAmountPaise,
       lineDiscountPaise,
       netAfterLineDiscountPaise,
@@ -185,7 +196,9 @@ export function calculateInvoice(input: InvoiceCalculationInput): InvoiceCalcula
       description: item.line.description,
       hsnSac: (item.line.hsnSac ?? '').trim(),
       quantity: item.line.quantity,
-      unit: item.line.unit,
+      bagSizeKg: item.bagSizeKg,
+      totalWeightKg: item.totalWeightKg,
+      unit: item.line.unit || 'Bags',
       ratePaise: Math.round(item.line.ratePaise),
       grossAmountPaise: item.grossAmountPaise,
       lineDiscountPaise: item.lineDiscountPaise,
@@ -205,6 +218,10 @@ export function calculateInvoice(input: InvoiceCalculationInput): InvoiceCalcula
     };
   });
 
+  const totalBags = Number(calculatedLines.reduce((s, l) => s + l.quantity, 0).toFixed(3));
+  const totalWeightKg = Number(
+    calculatedLines.reduce((s, l) => s + l.totalWeightKg, 0).toFixed(6)
+  );
   const grossSubtotalPaise = calculatedLines.reduce((s, l) => s + l.grossAmountPaise, 0);
   const lineDiscountTotalPaise = calculatedLines.reduce((s, l) => s + l.lineDiscountPaise, 0);
   const invoiceDiscountPaise = calculatedLines.reduce(
@@ -230,6 +247,8 @@ export function calculateInvoice(input: InvoiceCalculationInput): InvoiceCalcula
     supplyTaxType,
     reverseCharge: input.mode === 'GST_TAX_INVOICE' ? Boolean(input.reverseCharge) : false,
     lines: calculatedLines,
+    totalBags,
+    totalWeightKg,
     grossSubtotalPaise,
     lineDiscountTotalPaise,
     invoiceDiscountPaise,
