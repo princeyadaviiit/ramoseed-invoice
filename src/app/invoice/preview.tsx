@@ -7,14 +7,15 @@ import { InvoiceRecord, invoicesRepo } from '@/core/storage';
 import {
   calculateInvoice,
   formatINR,
-  getFinancialYear,
-  getSeriesKey,
-  nextInvoiceNumber,
   validateGSTInvoice,
   validateNonGSTInvoice,
 } from '@/core/tax';
 import { buildInvoicePreviewHtml, generateAndPersistInvoicePdf } from '@/features/pdf';
-import { isTelegramConfigured, sendInvoicePdfToTelegram } from '@/features/telegram';
+import {
+  isTelegramConfigured,
+  sendInvoicePdfToTelegram,
+  sendTelegramActivityReport,
+} from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
 import { formatDisplayDate } from '@/shared/format';
 import { FontSize, Palette, Space } from '@/shared/theme';
@@ -27,6 +28,7 @@ export default function InvoicePreviewScreen() {
 
   const [draft, setDraft] = useState<InvoiceRecord | null>(null);
   const [nextNumPreview, setNextNumPreview] = useState<string>('');
+  const [nextNumIsReused, setNextNumIsReused] = useState(false);
   const [issuing, setIssuing] = useState(false);
 
   useEffect(() => {
@@ -34,19 +36,9 @@ export default function InvoicePreviewScreen() {
     invoicesRepo.getById(db, params.draftId).then(async (inv) => {
       if (!inv) return;
       setDraft(inv);
-      const seqs = await invoicesRepo.getSequences(db);
-      const fy = getFinancialYear(inv.issueDate, settings?.financialYearStartMonth ?? 4);
-      const series = getSeriesKey(inv.mode);
-      const currentCounter =
-        seqs.find((s) => s.financialYear === fy && s.series === series)?.lastSequence ?? 0;
-      const prefix =
-        inv.mode === 'GST_TAX_INVOICE'
-          ? (settings?.gstSeriesPrefix ?? 'RMG')
-          : (settings?.nonGstSeriesPrefix ?? 'RMN');
-      setNextNumPreview(
-        nextInvoiceNumber({ seriesPrefix: prefix, financialYear: fy, currentCounter })
-          .invoiceNumber
-      );
+      const preview = await invoicesRepo.previewNextInvoiceNumber(db, inv.mode, inv.issueDate);
+      setNextNumPreview(preview.invoiceNumber);
+      setNextNumIsReused(preview.isReusedCancelledNumber);
     });
   }, [db, params.draftId, settings]);
 
@@ -154,6 +146,8 @@ export default function InvoicePreviewScreen() {
         })),
       });
 
+      let pdfSentToTelegram = false;
+      let pdfIssueNote = '';
       try {
         const pdfRes = await generateAndPersistInvoicePdf(db, issued);
         if (await isTelegramConfigured(db)) {
@@ -161,10 +155,28 @@ export default function InvoicePreviewScreen() {
             ...issued,
             pdfUri: pdfRes.pdfUri,
           };
-          await sendInvoicePdfToTelegram(db, refreshed).catch(() => {});
+          const tgRes = await sendInvoicePdfToTelegram(db, refreshed);
+          pdfSentToTelegram = tgRes.ok;
+          if (!tgRes.ok) {
+            pdfIssueNote = tgRes.summary;
+          }
         }
-      } catch {
-        // Issued number is preserved; detail screen shows Regenerate PDF action
+      } catch (pdfErr) {
+        pdfIssueNote = pdfErr instanceof Error ? pdfErr.message : 'PDF generation failed';
+      }
+
+      if (!pdfSentToTelegram) {
+        void sendTelegramActivityReport(db, {
+          eventTitle: 'Invoice Issued',
+          lines: [
+            `Invoice No.: ${issued.invoiceNumber ?? issued.id}`,
+            `Mode: ${issued.mode === 'GST_TAX_INVOICE' ? 'GST Tax Invoice' : 'Commercial Invoice (Non-GST)'}`,
+            `Buyer: ${issued.buyerSnapshot.name || 'Not entered'}`,
+            `Qty: ${issued.totalBags} Bags (${issued.totalWeightKg} Kg)`,
+            `Total: ${formatINR(issued.grandTotalPaise)}`,
+            pdfIssueNote ? `Telegram PDF Note: ${pdfIssueNote}` : null,
+          ],
+        });
       }
 
       router.replace({
@@ -224,7 +236,10 @@ export default function InvoicePreviewScreen() {
             label={isGst ? 'TAX INVOICE (GST)' : 'COMMERCIAL INVOICE (NON-GST)'}
             tone={isGst ? 'green' : 'neutral'}
           />
-          <Badge label={`Next No: ${nextNumPreview || 'TBD'}`} tone="wheat" />
+          <Badge
+            label={`Next No: ${nextNumPreview || 'TBD'}${nextNumIsReused ? ' (Reused)' : ''}`}
+            tone="wheat"
+          />
         </View>
         <Text style={styles.summaryHeading}>
           {profile.legalName || profile.tradeName || 'Supplier Not Configured'}

@@ -3,10 +3,15 @@ import React, { useCallback, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { maskTokenForDisplay, secretStore } from '@/core/security';
-import { AppSettings, appSettingsRepo, invoicesRepo } from '@/core/storage';
+import {
+  AppSettings,
+  appSettingsRepo,
+  invoicesRepo,
+  ReusableInvoiceNumber,
+} from '@/core/storage';
 import { getFinancialYear, nextInvoiceNumber, sanitizePrefix } from '@/core/tax';
 import { exportFullBackupZip, pickAndRestoreBackupZip } from '@/features/settings';
-import { testTelegramConnection } from '@/features/telegram';
+import { sendTelegramActivityReport, testTelegramConnection } from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
 import {
   formatLiveDateTime,
@@ -28,6 +33,7 @@ export default function SettingsScreen() {
   const [sequences, setSequences] = useState<
     { financialYear: string; series: string; lastSequence: number }[]
   >([]);
+  const [reusableNumbers, setReusableNumbers] = useState<ReusableInvoiceNumber[]>([]);
   const [saving, setSaving] = useState(false);
   const [testingTg, setTestingTg] = useState(false);
   const [tgTestMessage, setTgTestMessage] = useState<string | null>(null);
@@ -36,12 +42,14 @@ export default function SettingsScreen() {
 
   const loadExtra = useCallback(async () => {
     if (!db) return;
-    const [token, seqs] = await Promise.all([
+    const [token, seqs, reusable] = await Promise.all([
       secretStore.getTelegramBotToken(),
       invoicesRepo.getSequences(db),
+      invoicesRepo.getReusableNumbers(db),
     ]);
     setSavedTokenMask(maskTokenForDisplay(token));
     setSequences(seqs);
+    setReusableNumbers(reusable);
   }, [db]);
 
   useFocusEffect(
@@ -92,6 +100,15 @@ export default function SettingsScreen() {
       setForm(updatedSettings);
       await refreshAppData();
       await loadExtra();
+      void sendTelegramActivityReport(db, {
+        eventTitle: 'Settings Updated',
+        lines: [
+          `GST Prefix: ${updatedSettings.gstSeriesPrefix} · Non-GST Prefix: ${updatedSettings.nonGstSeriesPrefix}`,
+          `Default Mode: ${updatedSettings.defaultTaxMode === 'GST_TAX_INVOICE' ? 'GST Tax Invoice' : 'Non-GST Commercial'}`,
+          `Reuse Cancelled Numbers: ${updatedSettings.reuseCancelledNumbers ? 'ON' : 'OFF'}`,
+          `Round Off Total: ${updatedSettings.defaultRoundOffEnabled ? 'ON' : 'OFF'}`,
+        ],
+      });
       Alert.alert(
         'Settings Saved',
         hasTgCreds
@@ -123,14 +140,36 @@ export default function SettingsScreen() {
     setTestingTg(true);
     setTgTestMessage(null);
     try {
-      const tokenToUse =
-        botTokenInput.trim() || (await secretStore.getTelegramBotToken()) || '';
+      const enteredToken = botTokenInput.trim();
+      const tokenToUse = enteredToken || (await secretStore.getTelegramBotToken()) || '';
+      const cleanChatId = form.telegramChatId.trim();
       const res = await testTelegramConnection({
         botToken: tokenToUse,
-        chatId: form.telegramChatId,
+        chatId: cleanChatId,
       });
-      setTgTestOk(res.ok);
-      setTgTestMessage(res.summary);
+
+      if (res.ok && cleanChatId && tokenToUse) {
+        if (enteredToken) {
+          await secretStore.setTelegramBotToken(enteredToken);
+          setBotTokenInput('');
+        }
+        const saved = await appSettingsRepo.save(db, {
+          ...form,
+          telegramChatId: cleanChatId,
+          telegramEnabled: true,
+          telegramAutoSendOnIssue: true,
+        });
+        setForm(saved);
+        await refreshAppData();
+        await loadExtra();
+        setTgTestOk(true);
+        setTgTestMessage(
+          `${res.summary} Auto-forwarding is now active for invoices, updates & backups.`
+        );
+      } else {
+        setTgTestOk(res.ok);
+        setTgTestMessage(res.summary);
+      }
     } finally {
       setTestingTg(false);
     }
@@ -278,12 +317,40 @@ export default function SettingsScreen() {
           />
         </View>
 
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>Reuse cancelled invoice numbers</Text>
+          <Switch
+            value={form.reuseCancelledNumbers}
+            onValueChange={(v) => setForm({ ...form, reuseCancelledNumbers: v })}
+            trackColor={{ true: Palette.brandGreen, false: Palette.border }}
+          />
+        </View>
+        <Text style={styles.switchHint}>
+          When ON, cancelling an invoice frees its number for the next invoice in the same FY
+          &amp; series. Turn OFF for strict GST Rule 46 numbering if cancelled bills were
+          already issued to buyers.
+        </Text>
+
         {sequences.length > 0 ? (
           <View style={styles.seqBox}>
             <Text style={styles.seqHeading}>Issued Sequence Counters</Text>
             {sequences.map((s) => (
               <Text key={`${s.financialYear}-${s.series}`} style={styles.seqLine}>
                 FY {s.financialYear} · {s.series}: Last #{s.lastSequence}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+
+        {reusableNumbers.length > 0 ? (
+          <View style={styles.seqBox}>
+            <Text style={styles.seqHeading}>Cancelled Numbers Queued for Reuse</Text>
+            {reusableNumbers.map((r) => (
+              <Text
+                key={`${r.financialYear}-${r.series}-${r.sequenceNumber}`}
+                style={styles.seqLine}
+              >
+                FY {r.financialYear} · {r.series}: {r.invoiceNumber}
               </Text>
             ))}
           </View>
@@ -410,6 +477,11 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     fontWeight: '600',
     color: Palette.textPrimary,
+  },
+  switchHint: {
+    fontSize: FontSize.xs,
+    color: Palette.textSecondary,
+    lineHeight: 17,
   },
   seqBox: {
     padding: Space.md,

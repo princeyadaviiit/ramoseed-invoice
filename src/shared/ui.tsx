@@ -266,6 +266,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: Space.lg,
+    paddingBottom: Space.xl + 8,
     gap: Space.md,
   },
   footerBar: {
@@ -273,7 +274,8 @@ const styles = StyleSheet.create({
     borderTopColor: Palette.border,
     backgroundColor: Palette.surface,
     paddingHorizontal: Space.lg,
-    paddingVertical: Space.md,
+    paddingTop: Space.md,
+    paddingBottom: Space.lg + 4,
   },
   card: {
     backgroundColor: Palette.surface,

@@ -6,6 +6,7 @@ import { Alert, Image, Pressable, StyleSheet, Switch, Text, View } from 'react-n
 
 import { BusinessProfile, businessProfileRepo } from '@/core/storage';
 import { validateGSTIN } from '@/core/tax';
+import { sendTelegramActivityReport } from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
 import { StatePickerModal } from '@/shared/StatePickerModal';
 import { FontSize, Palette, Radius, Space } from '@/shared/theme';
@@ -80,6 +81,17 @@ export default function BusinessSetupScreen() {
         ifsc: form.ifsc.trim().toUpperCase(),
       });
       await refreshAppData();
+      void sendTelegramActivityReport(db, {
+        eventTitle: 'Business Profile Updated',
+        lines: [
+          `Legal Name: ${form.legalName.trim()}`,
+          form.tradeName.trim() ? `Trade Name: ${form.tradeName.trim()}` : null,
+          `State: ${form.state} (${form.stateCode})`,
+          form.isGstRegistered
+            ? `GSTIN: ${form.gstin.trim().toUpperCase() || 'Registered'}`
+            : 'GST Status: Unregistered / Non-GST',
+        ],
+      });
       Alert.alert('Saved', 'Business profile updated locally.', [
         { text: 'OK', onPress: () => router.back() },
       ]);

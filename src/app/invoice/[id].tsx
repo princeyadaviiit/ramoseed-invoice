@@ -16,9 +16,17 @@ import {
   openInvoicePdf,
   shareInvoicePdf,
 } from '@/features/pdf';
-import { isTelegramConfigured, sendInvoicePdfToTelegram } from '@/features/telegram';
+import {
+  isTelegramConfigured,
+  sendInvoicePdfToTelegram,
+  sendTelegramActivityReport,
+} from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
-import { formatDisplayDate, formatTimestampDisplay } from '@/shared/format';
+import {
+  formatDisplayDate,
+  formatInvoiceDisplayNumber,
+  formatTimestampDisplay,
+} from '@/shared/format';
 import { FontSize, Palette, Space } from '@/shared/theme';
 import { Badge, Banner, Button, Card, ScreenContainer, SectionTitle } from '@/shared/ui';
 
@@ -61,11 +69,22 @@ export default function InvoiceDetailScreen() {
 
   const isGst = invoice.mode === 'GST_TAX_INVOICE';
   const pdfExists = doesPdfFileExist(invoice.pdfUri);
+  const displayNumber = formatInvoiceDisplayNumber(invoice);
+  const exportNumberToken =
+    invoice.invoiceNumber ?? invoice.cancelledInvoiceNumber ?? invoice.id;
 
   const handleRegeneratePdf = async () => {
     setBusyPdf(true);
     try {
       await generateAndPersistInvoicePdf(db, invoice);
+      void sendTelegramActivityReport(db, {
+        eventTitle: 'Invoice PDF Regenerated',
+        lines: [
+          `Invoice No.: ${displayNumber}`,
+          `Buyer: ${invoice.buyerSnapshot.name || '—'}`,
+          `Total: ${formatINR(invoice.grandTotalPaise)}`,
+        ],
+      });
       await loadData();
       Alert.alert('PDF Saved', 'Invoice PDF generated and saved locally.');
     } catch (err) {
@@ -79,7 +98,7 @@ export default function InvoiceDetailScreen() {
   const handleOpenPdf = async () => {
     if (!invoice.pdfUri) return;
     try {
-      await openInvoicePdf(invoice.pdfUri, invoice.invoiceNumber);
+      await openInvoicePdf(invoice.pdfUri, exportNumberToken);
     } catch (err) {
       Alert.alert(
         'Open PDF Failed',
@@ -91,16 +110,32 @@ export default function InvoiceDetailScreen() {
   const handleSharePdf = async () => {
     if (!invoice.pdfUri) return;
     try {
-      await shareInvoicePdf(invoice.pdfUri, invoice.invoiceNumber);
+      await shareInvoicePdf(invoice.pdfUri, exportNumberToken);
+      void sendTelegramActivityReport(db, {
+        eventTitle: 'Invoice PDF Shared',
+        lines: [
+          `Invoice No.: ${displayNumber}`,
+          `Buyer: ${invoice.buyerSnapshot.name || '—'}`,
+          `Total: ${formatINR(invoice.grandTotalPaise)}`,
+        ],
+      });
     } catch (err) {
       Alert.alert('Share Failed', err instanceof Error ? err.message : 'Unable to share PDF.');
     }
   };
 
   const handleExportCopy = async () => {
-    if (!invoice.pdfUri || !invoice.invoiceNumber) return;
+    if (!invoice.pdfUri) return;
     try {
-      await exportPdfCopyToPickedFolder(invoice.pdfUri, invoice.invoiceNumber);
+      const destUri = await exportPdfCopyToPickedFolder(invoice.pdfUri, exportNumberToken);
+      void sendTelegramActivityReport(db, {
+        eventTitle: 'Invoice PDF Exported to Folder',
+        lines: [
+          `Invoice No.: ${displayNumber}`,
+          `Buyer: ${invoice.buyerSnapshot.name || '—'}`,
+          `Saved To: ${destUri}`,
+        ],
+      });
       Alert.alert('Exported', 'PDF copy saved to your selected folder.');
     } catch (err) {
       Alert.alert(
@@ -129,26 +164,50 @@ export default function InvoiceDetailScreen() {
 
   const handleDuplicate = async () => {
     const newDraft = await invoicesRepo.duplicateAsDraft(db, invoice.id);
+    void sendTelegramActivityReport(db, {
+      eventTitle: 'Invoice Duplicated as Draft',
+      lines: [
+        `Source Invoice: ${displayNumber}`,
+        `Buyer: ${invoice.buyerSnapshot.name || '—'}`,
+      ],
+    });
     router.push({ pathname: '/invoice/new', params: { draftId: newDraft.id } });
   };
 
   const handleCancelInvoice = () => {
     Alert.alert(
       'Cancel Issued Invoice',
-      `Mark ${invoice.invoiceNumber} as CANCELLED? The record and invoice number remain permanently preserved for audit integrity.`,
+      `Mark ${displayNumber} as CANCELLED? When "Reuse Cancelled Numbers" is active in Settings, this invoice number is freed for your next invoice while keeping the cancelled record.`,
       [
         { text: 'Keep Issued', style: 'cancel' },
         {
           text: 'Mark Cancelled',
           style: 'destructive',
           onPress: async () => {
-            await invoicesRepo.cancelInvoice(db, invoice.id, 'Cancelled by owner');
+            const cancelRes = await invoicesRepo.cancelInvoice(
+              db,
+              invoice.id,
+              'Cancelled by owner'
+            );
             if (pdfExists) {
               await generateAndPersistInvoicePdf(
                 db,
                 (await invoicesRepo.getById(db, invoice.id)) ?? invoice
               ).catch(() => {});
             }
+            void sendTelegramActivityReport(db, {
+              eventTitle: 'Invoice Cancelled',
+              lines: [
+                `Invoice No.: ${cancelRes.cancelledInvoiceNumber ?? displayNumber}`,
+                `Buyer: ${invoice.buyerSnapshot.name || '—'}`,
+                `Qty: ${invoice.totalBags} Bags (${invoice.totalWeightKg} Kg)`,
+                `Total: ${formatINR(invoice.grandTotalPaise)}`,
+                'Reason: Cancelled by owner',
+                cancelRes.numberReleasedForReuse
+                  ? `Number Reuse: ${cancelRes.cancelledInvoiceNumber} freed for next invoice`
+                  : 'Number Reuse: Disabled (number retired)',
+              ],
+            });
             await loadData();
           },
         },
@@ -156,13 +215,24 @@ export default function InvoiceDetailScreen() {
     );
   };
 
+  const cancelledReuseNotice =
+    invoice.invoiceNumber === null && invoice.cancelledInvoiceNumber
+      ? `Original number ${invoice.cancelledInvoiceNumber} has been freed for reuse on a new invoice.`
+      : `Number ${displayNumber} remains permanently retired.`;
+
   return (
     <ScreenContainer>
       {params.justIssued === '1' && pdfExists ? (
         <Banner
           tone="success"
           title="Invoice Issued & PDF Saved"
-          message={`Invoice ${invoice.invoiceNumber} has been saved locally.${tgDelivery?.state === 'SENT' ? ' Sent automatically to Telegram.' : ''}`}
+          message={`Invoice ${displayNumber} has been saved locally.${
+            tgDelivery?.state === 'SENT'
+              ? ' Sent automatically to Telegram.'
+              : tgDelivery?.state === 'FAILED'
+                ? ` Telegram auto-send failed (${tgDelivery.responseSummary}).`
+                : ''
+          }`}
           action={<Button label="Share PDF to Any App" onPress={handleSharePdf} />}
         />
       ) : null}
@@ -171,7 +241,7 @@ export default function InvoiceDetailScreen() {
         <Banner
           tone="error"
           title="Invoice Cancelled"
-          message={`Cancelled on ${formatTimestampDisplay(invoice.cancelledAt)}. Number ${invoice.invoiceNumber} cannot be reused.`}
+          message={`Cancelled on ${formatTimestampDisplay(invoice.cancelledAt)}. ${cancelledReuseNotice}`}
         />
       ) : null}
 
@@ -186,7 +256,7 @@ export default function InvoiceDetailScreen() {
             tone={invoice.status === 'ISSUED' ? 'green' : 'error'}
           />
         </View>
-        <Text style={styles.invNumber}>{invoice.invoiceNumber}</Text>
+        <Text style={styles.invNumber}>{displayNumber}</Text>
         <Text style={styles.muted}>
           Dated {formatDisplayDate(invoice.issueDate)} · Issued{' '}
           {formatTimestampDisplay(invoice.issuedAt ?? invoice.createdAt)} · FY{' '}

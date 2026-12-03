@@ -30,7 +30,7 @@ export function StatePickerModal({
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom', 'left', 'right']}>
         <View style={styles.header}>
           <Text style={styles.title}>{title}</Text>
           <Button label="Close" variant="outline" compact onPress={onClose} />

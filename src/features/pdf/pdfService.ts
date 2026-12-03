@@ -11,6 +11,7 @@ import {
   getInvoicePdfTargetFile,
   InvoiceRecord,
   invoicesRepo,
+  resolveInvoicePdfNumberToken,
 } from '@/core/storage';
 
 import { resolveLogoDataUri } from './logoLoader';
@@ -79,7 +80,8 @@ export async function generateAndPersistInvoicePdf(
   db: DbAdapter,
   invoice: InvoiceRecord
 ): Promise<PdfGenerationResult> {
-  if (!invoice.invoiceNumber) {
+  const numberToken = resolveInvoicePdfNumberToken(invoice);
+  if (!numberToken) {
     throw new Error('Cannot persist permanent PDF without an issued invoice number.');
   }
 
@@ -97,7 +99,7 @@ export async function generateAndPersistInvoicePdf(
     }
 
     getFinancialYearInvoiceDirectory(invoice.financialYear);
-    const targetFile = getInvoicePdfTargetFile(invoice.financialYear, invoice.invoiceNumber);
+    const targetFile = getInvoicePdfTargetFile(invoice.financialYear, numberToken);
 
     await persistPrintedPdf(printResult, targetFile);
 

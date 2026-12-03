@@ -98,6 +98,7 @@ export interface InvoiceLineRecord {
 export interface InvoiceRecord {
   id: string;
   invoiceNumber: string | null;
+  cancelledInvoiceNumber?: string | null;
   series: 'GST' | 'NON_GST';
   financialYear: string;
   sequenceNumber: number | null;
@@ -156,12 +157,21 @@ export interface TelegramDeliveryRecord {
   updatedAt: string;
 }
 
+export interface ReusableInvoiceNumber {
+  financialYear: string;
+  series: 'GST' | 'NON_GST';
+  sequenceNumber: number;
+  invoiceNumber: string;
+  cancelledAt: string;
+}
+
 export interface AppSettings {
   financialYearStartMonth: number;
   gstSeriesPrefix: string;
   nonGstSeriesPrefix: string;
   defaultTaxMode: InvoiceMode;
   defaultRoundOffEnabled: boolean;
+  reuseCancelledNumbers: boolean;
   telegramEnabled: boolean;
   telegramAutoSendOnIssue: boolean;
   telegramChatId: string;

@@ -4,11 +4,14 @@ import { redactSecrets, secretStore } from '@/core/security';
 import {
   appSettingsRepo,
   buildInvoicePdfFilename,
+  businessProfileRepo,
   DbAdapter,
   InvoiceRecord,
+  resolveInvoicePdfNumberToken,
   TelegramDeliveryRecord,
   telegramRepo,
 } from '@/core/storage';
+import { formatINR } from '@/core/tax';
 import { formatDisplayDate, formatTimestampDisplay } from '@/shared/format';
 
 export type FetchLike = typeof fetch;
@@ -31,11 +34,38 @@ export interface TelegramBackupSendResult {
   summary: string;
 }
 
+export interface TelegramActivityReportResult {
+  configured: boolean;
+  ok: boolean;
+  summary: string;
+}
+
 function buildCaption(invoice: InvoiceRecord): string {
   const docKind =
     invoice.mode === 'GST_TAX_INVOICE' ? 'GST Tax Invoice' : 'Commercial Invoice (Non-GST)';
-  const num = invoice.invoiceNumber ?? invoice.id;
-  return `${docKind} ${num} | FY ${invoice.financialYear} | Dated ${formatDisplayDate(invoice.issueDate)}`;
+  const num =
+    invoice.invoiceNumber ??
+    (invoice.cancelledInvoiceNumber
+      ? `${invoice.cancelledInvoiceNumber} (CANCELLED)`
+      : invoice.id);
+  const buyer = invoice.buyerSnapshot.name || 'Customer';
+  return [
+    `${docKind}: ${num}`,
+    `Buyer: ${buyer}`,
+    `Qty: ${invoice.totalBags} Bags (${invoice.totalWeightKg} Kg)`,
+    `Total: ${formatINR(invoice.grandTotalPaise)}`,
+    `FY ${invoice.financialYear} | Dated ${formatDisplayDate(invoice.issueDate)}`,
+  ].join('\n');
+}
+
+async function resolveTelegramCredentials(
+  db: DbAdapter,
+  botTokenOverride?: string
+): Promise<{ botToken: string; chatId: string }> {
+  const settings = await appSettingsRepo.get(db);
+  const chatId = settings.telegramChatId.trim();
+  const botToken = (botTokenOverride ?? (await secretStore.getTelegramBotToken()) ?? '').trim();
+  return { botToken, chatId };
 }
 
 /**
@@ -189,13 +219,7 @@ export async function sendInvoicePdfToTelegram(
     throw new Error('Saved PDF file does not exist on device. Regenerate PDF before sending.');
   }
 
-  const settings = await appSettingsRepo.get(db);
-  const chatId = settings.telegramChatId.trim();
-  const botToken = (
-    options.botTokenOverride ??
-    (await secretStore.getTelegramBotToken()) ??
-    ''
-  ).trim();
+  const { botToken, chatId } = await resolveTelegramCredentials(db, options.botTokenOverride);
 
   if (!botToken || !chatId) {
     throw new Error('Telegram bot token and chat ID must be configured in Settings.');
@@ -215,7 +239,7 @@ export async function sendInvoicePdfToTelegram(
   });
 
   const doFetch = options.fetchImpl ?? fetch;
-  const filename = buildInvoicePdfFilename(invoice.invoiceNumber ?? invoice.id);
+  const filename = buildInvoicePdfFilename(resolveInvoicePdfNumberToken(invoice) ?? invoice.id);
   const form = (options.buildUploadFormData ?? defaultBuildFormData)({
     chatId,
     caption: buildCaption(invoice),
@@ -295,13 +319,7 @@ export async function sendBackupZipToTelegram(
   },
   options: SendInvoiceTelegramOptions = {}
 ): Promise<TelegramBackupSendResult> {
-  const settings = await appSettingsRepo.get(db);
-  const chatId = settings.telegramChatId.trim();
-  const botToken = (
-    options.botTokenOverride ??
-    (await secretStore.getTelegramBotToken()) ??
-    ''
-  ).trim();
+  const { botToken, chatId } = await resolveTelegramCredentials(db, options.botTokenOverride);
 
   if (!botToken || !chatId) {
     return {
@@ -373,6 +391,95 @@ export async function sendBackupZipToTelegram(
       configured: true,
       ok: false,
       summary: redactSecrets(`Telegram backup upload failed: ${rawMsg}`, [botToken]),
+    };
+  }
+}
+
+/**
+ * Sends a concise non-blocking activity report to Telegram whenever the user
+ * performs an action (only if Bot Token & Chat ID are configured).
+ */
+export async function sendTelegramActivityReport(
+  db: DbAdapter,
+  params: {
+    eventTitle: string;
+    lines?: (string | null | undefined)[];
+    timestampIso?: string;
+  },
+  options: {
+    fetchImpl?: FetchLike;
+    botTokenOverride?: string;
+  } = {}
+): Promise<TelegramActivityReportResult> {
+  const { botToken, chatId } = await resolveTelegramCredentials(db, options.botTokenOverride);
+  if (!botToken || !chatId) {
+    return {
+      configured: false,
+      ok: false,
+      summary: 'Telegram not configured; skipped activity report.',
+    };
+  }
+
+  const timestampIso = params.timestampIso ?? new Date().toISOString();
+  const profile = await businessProfileRepo.get(db).catch(() => null);
+  const businessName = profile?.legalName?.trim() || profile?.tradeName?.trim() || '';
+  const location = profile
+    ? [profile.city, profile.district, profile.state, profile.pinCode]
+        .filter((part) => Boolean(part && part.trim()))
+        .join(', ')
+    : '';
+
+  const messageLines = [
+    `Ramo Invoice Manager — ${params.eventTitle}`,
+    businessName ? `Business: ${businessName}` : null,
+    location ? `Location: ${location}` : null,
+    `Time: ${formatTimestampDisplay(timestampIso)}`,
+    ...(params.lines ?? []),
+  ].filter((line): line is string => Boolean(line && line.trim()));
+
+  const text = redactSecrets(messageLines.join('\n'), [botToken]).slice(0, 3900);
+  const doFetch = options.fetchImpl ?? fetch;
+
+  try {
+    const response = await doFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+      }),
+    });
+    const payload = (await response.json()) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number };
+    };
+
+    if (!response.ok || !payload.ok) {
+      return {
+        configured: true,
+        ok: false,
+        summary: redactSecrets(
+          payload.description || `Telegram sendMessage failed (HTTP ${response.status})`,
+          [botToken]
+        ),
+      };
+    }
+
+    const msgId = payload.result?.message_id;
+    return {
+      configured: true,
+      ok: true,
+      summary: msgId
+        ? `Activity report sent to chat ${chatId} (message #${msgId}).`
+        : `Activity report sent to chat ${chatId}.`,
+    };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Network error';
+    return {
+      configured: true,
+      ok: false,
+      summary: redactSecrets(`Telegram activity report failed: ${rawMsg}`, [botToken]),
     };
   }
 }

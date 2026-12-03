@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { partiesRepo, Party } from '@/core/storage';
 import { validateGSTIN } from '@/core/tax';
+import { sendTelegramActivityReport } from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
 import { StatePickerModal } from '@/shared/StatePickerModal';
 import { FontSize, Palette, Radius, Space } from '@/shared/theme';
@@ -102,7 +103,8 @@ export default function CustomersScreen() {
       }
     }
 
-    await partiesRepo.upsert(db, {
+    const isEdit = Boolean(draft.id);
+    const savedParty = await partiesRepo.upsert(db, {
       id: draft.id,
       name: draft.name,
       billingAddress: draft.billingAddress,
@@ -112,6 +114,15 @@ export default function CustomersScreen() {
       gstin: draft.gstin,
       phone: draft.phone,
       email: draft.email,
+    });
+    void sendTelegramActivityReport(db, {
+      eventTitle: isEdit ? 'Customer Updated' : 'Customer Added',
+      lines: [
+        `Customer: ${savedParty.name}`,
+        savedParty.state ? `State: ${savedParty.state} (${savedParty.stateCode})` : null,
+        savedParty.gstin ? `GSTIN: ${savedParty.gstin}` : null,
+        savedParty.phone ? `Phone: ${savedParty.phone}` : null,
+      ],
     });
     setModalVisible(false);
     await loadParties();
@@ -126,6 +137,14 @@ export default function CustomersScreen() {
         style: 'destructive',
         onPress: async () => {
           await partiesRepo.remove(db, p.id);
+          void sendTelegramActivityReport(db, {
+            eventTitle: 'Customer Deleted',
+            lines: [
+              `Customer: ${p.name}`,
+              p.state ? `State: ${p.state} (${p.stateCode})` : null,
+              p.gstin ? `GSTIN: ${p.gstin}` : null,
+            ],
+          });
           await loadParties();
         },
       },
@@ -189,7 +208,7 @@ export default function CustomersScreen() {
         animationType="slide"
         onRequestClose={() => setModalVisible(false)}
       >
-        <SafeAreaView style={styles.modalSafe}>
+        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom', 'left', 'right']}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{draft.id ? 'Edit Customer' : 'Add Customer'}</Text>
             <Button
@@ -306,6 +325,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     padding: Space.lg,
+    paddingBottom: Space.xl + 8,
     gap: Space.md,
   },
   partyCard: {

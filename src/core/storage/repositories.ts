@@ -21,6 +21,7 @@ import {
   InvoiceStatus,
   Party,
   Product,
+  ReusableInvoiceNumber,
   TelegramDeliveryRecord,
   TelegramDeliveryState,
 } from './types';
@@ -66,6 +67,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   nonGstSeriesPrefix: 'RMN',
   defaultTaxMode: 'NON_GST_COMMERCIAL',
   defaultRoundOffEnabled: true,
+  reuseCancelledNumbers: true,
   telegramEnabled: false,
   telegramAutoSendOnIssue: true,
   telegramChatId: '',
@@ -243,6 +245,7 @@ export const appSettingsRepo = {
       defaultTaxMode:
         (map.get('defaultTaxMode') as InvoiceMode) ?? DEFAULT_APP_SETTINGS.defaultTaxMode,
       defaultRoundOffEnabled: (map.get('defaultRoundOffEnabled') ?? 'true') === 'true',
+      reuseCancelledNumbers: (map.get('reuseCancelledNumbers') ?? 'true') === 'true',
       telegramEnabled: (map.get('telegramEnabled') ?? 'false') === 'true',
       telegramAutoSendOnIssue: (map.get('telegramAutoSendOnIssue') ?? 'true') === 'true',
       telegramChatId: map.get('telegramChatId') ?? '',
@@ -526,6 +529,7 @@ export interface InvoiceDraftInput {
 interface InvoiceRow {
   id: string;
   invoice_number: string | null;
+  cancelled_invoice_number?: string | null;
   series: 'GST' | 'NON_GST';
   financial_year: string;
   sequence_number: number | null;
@@ -624,6 +628,7 @@ function mapInvoiceRow(row: InvoiceRow, lines: InvoiceLineRecord[]): InvoiceReco
   return {
     id: row.id,
     invoiceNumber: row.invoice_number,
+    cancelledInvoiceNumber: row.cancelled_invoice_number ?? null,
     series: row.series,
     financialYear: row.financial_year,
     sequenceNumber: row.sequence_number,
@@ -708,6 +713,35 @@ export interface InvoiceListFilter {
   toDate?: string;
 }
 
+async function findReusableCandidate(
+  db: DbAdapter,
+  params: { financialYear: string; series: 'GST' | 'NON_GST'; prefix: string }
+): Promise<{ sequence: number; invoiceNumber: string; exceedsRule46Length: boolean } | null> {
+  const reusableRows = await db.getAllAsync<{ sequence_number: number }>(
+    `SELECT sequence_number
+     FROM reusable_invoice_numbers
+     WHERE financial_year = ? AND series = ?
+     ORDER BY sequence_number ASC;`,
+    [params.financialYear, params.series]
+  );
+
+  for (const candidate of reusableRows) {
+    const formatted = nextInvoiceNumber({
+      seriesPrefix: params.prefix,
+      financialYear: params.financialYear,
+      currentCounter: candidate.sequence_number - 1,
+    });
+    const clash = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM invoices WHERE invoice_number = ?;',
+      [formatted.invoiceNumber]
+    );
+    if (!clash) {
+      return formatted;
+    }
+  }
+  return null;
+}
+
 export const invoicesRepo = {
   async list(db: DbAdapter, filter?: InvoiceListFilter): Promise<InvoiceRecord[]> {
     const clauses: string[] = [];
@@ -731,8 +765,10 @@ export const invoicesRepo = {
     }
     if (filter?.search?.trim()) {
       const q = `%${filter.search.trim()}%`;
-      clauses.push("(COALESCE(invoice_number, '') LIKE ? OR buyer_snapshot_json LIKE ?)");
-      params.push(q, q);
+      clauses.push(
+        "(COALESCE(invoice_number, '') LIKE ? OR COALESCE(cancelled_invoice_number, '') LIKE ? OR buyer_snapshot_json LIKE ?)"
+      );
+      params.push(q, q, q);
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -974,41 +1010,70 @@ export const invoicesRepo = {
         throw new Error(`Invoice ${invoiceId} is already ${existing.status}.`);
       }
 
-      await tx.runAsync(
-        `INSERT INTO invoice_sequences (financial_year, series, last_sequence)
-         VALUES (?, ?, 0)
-         ON CONFLICT(financial_year, series) DO NOTHING;`,
-        [financialYear, series]
-      );
+      let allocatedSeq = 0;
+      let allocatedInvoiceNumber = '';
+      let reusedSequence: number | null = null;
 
-      const seqRow = await tx.getFirstAsync<{ last_sequence: number }>(
-        'SELECT last_sequence FROM invoice_sequences WHERE financial_year = ? AND series = ?;',
-        [financialYear, series]
-      );
-      const currentCounter = seqRow?.last_sequence ?? 0;
-      const nextNum = nextInvoiceNumber({
-        seriesPrefix: prefix,
-        financialYear,
-        currentCounter,
-      });
-
-      if (draft.mode === 'GST_TAX_INVOICE' && nextNum.exceedsRule46Length) {
-        throw new Error(
-          `Generated invoice number "${nextNum.invoiceNumber}" exceeds CGST Rule 46 16-character limit. Shorten the series prefix in Settings.`
-        );
+      if (settings.reuseCancelledNumbers) {
+        const candidate = await findReusableCandidate(tx, { financialYear, series, prefix });
+        if (candidate) {
+          if (draft.mode === 'GST_TAX_INVOICE' && candidate.exceedsRule46Length) {
+            throw new Error(
+              `Generated invoice number "${candidate.invoiceNumber}" exceeds CGST Rule 46 16-character limit. Shorten the series prefix in Settings.`
+            );
+          }
+          allocatedSeq = candidate.sequence;
+          allocatedInvoiceNumber = candidate.invoiceNumber;
+          reusedSequence = candidate.sequence;
+        }
       }
 
-      await tx.runAsync(
-        `UPDATE invoice_sequences SET last_sequence = ?
-         WHERE financial_year = ? AND series = ?;`,
-        [nextNum.sequence, financialYear, series]
-      );
+      if (reusedSequence !== null) {
+        await tx.runAsync(
+          `DELETE FROM reusable_invoice_numbers
+           WHERE financial_year = ? AND series = ? AND sequence_number = ?;`,
+          [financialYear, series, reusedSequence]
+        );
+      } else {
+        await tx.runAsync(
+          `INSERT INTO invoice_sequences (financial_year, series, last_sequence)
+           VALUES (?, ?, 0)
+           ON CONFLICT(financial_year, series) DO NOTHING;`,
+          [financialYear, series]
+        );
+
+        const seqRow = await tx.getFirstAsync<{ last_sequence: number }>(
+          'SELECT last_sequence FROM invoice_sequences WHERE financial_year = ? AND series = ?;',
+          [financialYear, series]
+        );
+        const currentCounter = seqRow?.last_sequence ?? 0;
+        const nextNum = nextInvoiceNumber({
+          seriesPrefix: prefix,
+          financialYear,
+          currentCounter,
+        });
+
+        if (draft.mode === 'GST_TAX_INVOICE' && nextNum.exceedsRule46Length) {
+          throw new Error(
+            `Generated invoice number "${nextNum.invoiceNumber}" exceeds CGST Rule 46 16-character limit. Shorten the series prefix in Settings.`
+          );
+        }
+
+        await tx.runAsync(
+          `UPDATE invoice_sequences SET last_sequence = ?
+           WHERE financial_year = ? AND series = ?;`,
+          [nextNum.sequence, financialYear, series]
+        );
+
+        allocatedSeq = nextNum.sequence;
+        allocatedInvoiceNumber = nextNum.invoiceNumber;
+      }
 
       const createdAt = existing?.created_at ?? now;
 
       await tx.runAsync(
         `INSERT INTO invoices (
-          id, invoice_number, series, financial_year, sequence_number, mode, status,
+          id, invoice_number, cancelled_invoice_number, series, financial_year, sequence_number, mode, status,
           issue_date, due_date, supplier_snapshot_json, buyer_id, buyer_snapshot_json,
           place_of_supply_state, place_of_supply_code, reverse_charge, delivery_note,
           payment_terms, buyer_order_no, dispatch_doc_no, dispatched_through, destination,
@@ -1018,9 +1083,10 @@ export const invoicesRepo = {
           cgst_paise, sgst_paise, igst_paise, cess_paise, round_off_paise,
           grand_total_paise, amount_in_words, notes, pdf_uri, pdf_generated_at,
           pdf_generation_error, cancelled_at, cancellation_reason, created_at, updated_at, issued_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'ISSUED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, 'ISSUED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           invoice_number = excluded.invoice_number,
+          cancelled_invoice_number = NULL,
           series = excluded.series,
           financial_year = excluded.financial_year,
           sequence_number = excluded.sequence_number,
@@ -1060,10 +1126,10 @@ export const invoicesRepo = {
           issued_at = excluded.issued_at;`,
         [
           invoiceId,
-          nextNum.invoiceNumber,
+          allocatedInvoiceNumber,
           series,
           financialYear,
-          nextNum.sequence,
+          allocatedSeq,
           draft.mode,
           draft.issueDate,
           draft.dueDate,
@@ -1163,17 +1229,88 @@ export const invoicesRepo = {
     );
   },
 
-  async cancelInvoice(db: DbAdapter, invoiceId: string, reason: string): Promise<void> {
+  async cancelInvoice(
+    db: DbAdapter,
+    invoiceId: string,
+    reason: string
+  ): Promise<{ cancelledInvoiceNumber: string | null; numberReleasedForReuse: boolean }> {
     const now = new Date().toISOString();
-    const res = await db.runAsync(
-      `UPDATE invoices
-       SET status = 'CANCELLED', cancelled_at = ?, cancellation_reason = ?, updated_at = ?
-       WHERE id = ? AND status = 'ISSUED';`,
-      [now, reason.trim() || 'Cancelled by owner', now, invoiceId]
-    );
-    if (res.changes === 0) {
-      throw new Error('Only issued invoices can be cancelled.');
-    }
+    const cleanReason = reason.trim() || 'Cancelled by owner';
+
+    return db.withTransactionAsync(async (tx) => {
+      const existing = await tx.getFirstAsync<{
+        status: InvoiceStatus;
+        invoice_number: string | null;
+        financial_year: string;
+        series: 'GST' | 'NON_GST';
+        sequence_number: number | null;
+      }>(
+        `SELECT status, invoice_number, financial_year, series, sequence_number
+         FROM invoices WHERE id = ?;`,
+        [invoiceId]
+      );
+      if (!existing || existing.status !== 'ISSUED') {
+        throw new Error('Only issued invoices can be cancelled.');
+      }
+
+      const settings = await appSettingsRepo.get(tx);
+      const releaseNumber = Boolean(
+        settings.reuseCancelledNumbers &&
+        existing.invoice_number &&
+        existing.sequence_number !== null
+      );
+
+      if (releaseNumber && existing.invoice_number && existing.sequence_number !== null) {
+        await tx.runAsync(
+          `UPDATE invoices
+           SET status = 'CANCELLED',
+               cancelled_invoice_number = ?,
+               invoice_number = NULL,
+               cancelled_at = ?,
+               cancellation_reason = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'ISSUED';`,
+          [existing.invoice_number, now, cleanReason, now, invoiceId]
+        );
+
+        await tx.runAsync(
+          `INSERT INTO reusable_invoice_numbers (
+             financial_year, series, sequence_number, invoice_number, cancelled_at
+           ) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(financial_year, series, sequence_number) DO UPDATE SET
+             invoice_number = excluded.invoice_number,
+             cancelled_at = excluded.cancelled_at;`,
+          [
+            existing.financial_year,
+            existing.series,
+            existing.sequence_number,
+            existing.invoice_number,
+            now,
+          ]
+        );
+
+        return {
+          cancelledInvoiceNumber: existing.invoice_number,
+          numberReleasedForReuse: true,
+        };
+      }
+
+      await tx.runAsync(
+        `UPDATE invoices
+         SET status = 'CANCELLED',
+             cancelled_invoice_number = COALESCE(cancelled_invoice_number, invoice_number),
+             cancelled_at = ?,
+             cancellation_reason = ?,
+             updated_at = ?
+         WHERE id = ? AND status = 'ISSUED';`,
+        [now, cleanReason, now, invoiceId]
+      );
+
+      return {
+        cancelledInvoiceNumber: existing.invoice_number,
+        numberReleasedForReuse: false,
+      };
+    });
   },
 
   async deleteDraft(db: DbAdapter, invoiceId: string): Promise<void> {
@@ -1233,6 +1370,63 @@ export const invoicesRepo = {
       series: r.series,
       lastSequence: r.last_sequence,
     }));
+  },
+
+  async getReusableNumbers(db: DbAdapter): Promise<ReusableInvoiceNumber[]> {
+    const rows = await db.getAllAsync<{
+      financial_year: string;
+      series: 'GST' | 'NON_GST';
+      sequence_number: number;
+      invoice_number: string;
+      cancelled_at: string;
+    }>(
+      `SELECT financial_year, series, sequence_number, invoice_number, cancelled_at
+       FROM reusable_invoice_numbers
+       ORDER BY financial_year DESC, series ASC, sequence_number ASC;`
+    );
+    return rows.map((r) => ({
+      financialYear: r.financial_year,
+      series: r.series,
+      sequenceNumber: r.sequence_number,
+      invoiceNumber: r.invoice_number,
+      cancelledAt: r.cancelled_at,
+    }));
+  },
+
+  async previewNextInvoiceNumber(
+    db: DbAdapter,
+    mode: InvoiceMode,
+    issueDate: string
+  ): Promise<{ invoiceNumber: string; isReusedCancelledNumber: boolean }> {
+    const settings = await appSettingsRepo.get(db);
+    const financialYear = getFinancialYear(issueDate, settings.financialYearStartMonth);
+    const series = getSeriesKey(mode);
+    const prefix =
+      mode === 'GST_TAX_INVOICE' ? settings.gstSeriesPrefix : settings.nonGstSeriesPrefix;
+
+    if (settings.reuseCancelledNumbers) {
+      const candidate = await findReusableCandidate(db, { financialYear, series, prefix });
+      if (candidate) {
+        return {
+          invoiceNumber: candidate.invoiceNumber,
+          isReusedCancelledNumber: true,
+        };
+      }
+    }
+
+    const seqRow = await db.getFirstAsync<{ last_sequence: number }>(
+      'SELECT last_sequence FROM invoice_sequences WHERE financial_year = ? AND series = ?;',
+      [financialYear, series]
+    );
+    const nextNum = nextInvoiceNumber({
+      seriesPrefix: prefix,
+      financialYear,
+      currentCounter: seqRow?.last_sequence ?? 0,
+    });
+    return {
+      invoiceNumber: nextNum.invoiceNumber,
+      isReusedCancelledNumber: false,
+    };
   },
 };
 

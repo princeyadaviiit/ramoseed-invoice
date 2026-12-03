@@ -20,10 +20,12 @@ import {
   Party,
   Product,
   productsRepo,
+  resolveInvoicePdfNumberToken,
+  ReusableInvoiceNumber,
   TelegramDeliveryRecord,
   telegramRepo,
 } from '@/core/storage';
-import { sendBackupZipToTelegram } from '@/features/telegram';
+import { sendBackupZipToTelegram, sendTelegramActivityReport } from '@/features/telegram';
 
 const BackupManifestSchema = z.object({
   schemaVersion: z.literal(1),
@@ -40,6 +42,17 @@ const BackupManifestSchema = z.object({
       lastSequence: z.number().int().nonnegative(),
     })
   ),
+  reusableNumbers: z
+    .array(
+      z.object({
+        financialYear: z.string(),
+        series: z.enum(['GST', 'NON_GST']),
+        sequenceNumber: z.number().int().positive(),
+        invoiceNumber: z.string(),
+        cancelledAt: z.string(),
+      })
+    )
+    .optional(),
   invoices: z.array(
     z.object({
       record: z.record(z.string(), z.unknown()),
@@ -58,6 +71,7 @@ export interface BackupPayload {
   parties: Party[];
   products: Product[];
   sequences: { financialYear: string; series: string; lastSequence: number }[];
+  reusableNumbers?: ReusableInvoiceNumber[];
   invoices: {
     record: InvoiceRecord;
     pdfArchivePath: string | null;
@@ -71,6 +85,7 @@ export async function serializeDatabaseToBackupPayload(db: DbAdapter): Promise<B
   const parties = await partiesRepo.list(db);
   const products = await productsRepo.list(db);
   const sequences = await invoicesRepo.getSequences(db);
+  const reusableNumbers = await invoicesRepo.getReusableNumbers(db);
   const invoices = await invoicesRepo.list(db);
   const telegramDeliveries = await telegramRepo.listAll(db, 10000);
 
@@ -83,13 +98,17 @@ export async function serializeDatabaseToBackupPayload(db: DbAdapter): Promise<B
     parties,
     products,
     sequences,
-    invoices: invoices.map((record) => ({
-      record,
-      pdfArchivePath:
-        record.pdfUri && record.invoiceNumber
-          ? `pdfs/${record.financialYear}/${buildInvoicePdfFilename(record.invoiceNumber)}`
-          : null,
-    })),
+    reusableNumbers,
+    invoices: invoices.map((record) => {
+      const pdfToken = resolveInvoicePdfNumberToken(record);
+      return {
+        record,
+        pdfArchivePath:
+          record.pdfUri && pdfToken
+            ? `pdfs/${record.financialYear}/${buildInvoicePdfFilename(pdfToken)}`
+            : null,
+      };
+    }),
     telegramDeliveries,
   };
 }
@@ -119,6 +138,7 @@ export async function restoreBackupPayloadToDatabase(
     await tx.runAsync('DELETE FROM telegram_deliveries;');
     await tx.runAsync('DELETE FROM invoice_lines;');
     await tx.runAsync('DELETE FROM invoices;');
+    await tx.runAsync('DELETE FROM reusable_invoice_numbers;');
     await tx.runAsync('DELETE FROM invoice_sequences;');
     await tx.runAsync('DELETE FROM products;');
     await tx.runAsync('DELETE FROM parties;');
@@ -176,6 +196,21 @@ export async function restoreBackupPayloadToDatabase(
       );
     }
 
+    for (const reuse of payload.reusableNumbers ?? []) {
+      await tx.runAsync(
+        `INSERT INTO reusable_invoice_numbers (
+          financial_year, series, sequence_number, invoice_number, cancelled_at
+        ) VALUES (?, ?, ?, ?, ?);`,
+        [
+          reuse.financialYear,
+          reuse.series,
+          reuse.sequenceNumber,
+          reuse.invoiceNumber,
+          reuse.cancelledAt,
+        ]
+      );
+    }
+
     for (const item of payload.invoices) {
       const inv = item.record;
       const restoredPdfUri = resolveRestoredPdfUri
@@ -184,7 +219,7 @@ export async function restoreBackupPayloadToDatabase(
 
       await tx.runAsync(
         `INSERT INTO invoices (
-          id, invoice_number, series, financial_year, sequence_number, mode, status,
+          id, invoice_number, cancelled_invoice_number, series, financial_year, sequence_number, mode, status,
           issue_date, due_date, supplier_snapshot_json, buyer_id, buyer_snapshot_json,
           place_of_supply_state, place_of_supply_code, reverse_charge, delivery_note,
           payment_terms, buyer_order_no, dispatch_doc_no, dispatched_through, destination,
@@ -194,10 +229,11 @@ export async function restoreBackupPayloadToDatabase(
           cgst_paise, sgst_paise, igst_paise, cess_paise, round_off_paise,
           grand_total_paise, amount_in_words, notes, pdf_uri, pdf_generated_at,
           pdf_generation_error, cancelled_at, cancellation_reason, created_at, updated_at, issued_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           inv.id,
           inv.invoiceNumber,
+          inv.cancelledInvoiceNumber ?? null,
           inv.series,
           inv.financialYear,
           inv.sequenceNumber,
@@ -435,11 +471,12 @@ export async function pickAndRestoreBackupZip(db: DbAdapter): Promise<{
     db,
     rawPayload,
     async (record, archivePath) => {
-      if (!archivePath || !record.invoiceNumber) return null;
+      const pdfToken = resolveInvoicePdfNumberToken(record);
+      if (!archivePath || !pdfToken) return null;
       const entry = zip.file(archivePath);
       if (!entry) return null;
       const pdfBytes = await entry.async('uint8array');
-      const targetFile = getInvoicePdfTargetFile(record.financialYear, record.invoiceNumber);
+      const targetFile = getInvoicePdfTargetFile(record.financialYear, pdfToken);
       if (targetFile.exists) {
         try {
           targetFile.delete();
@@ -453,6 +490,16 @@ export async function pickAndRestoreBackupZip(db: DbAdapter): Promise<{
       return targetFile.uri;
     }
   );
+
+  void sendTelegramActivityReport(db, {
+    eventTitle: 'Backup Restored from ZIP',
+    lines: [
+      `Invoices Restored: ${stats.restoredInvoices}`,
+      `PDFs Restored: ${restoredPdfs}`,
+      `Customers Restored: ${stats.restoredParties}`,
+      `Products Restored: ${stats.restoredProducts}`,
+    ],
+  });
 
   return {
     canceled: false,

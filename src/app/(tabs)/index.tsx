@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { InvoiceRecord, invoicesRepo } from '@/core/storage';
@@ -8,6 +8,7 @@ import { formatINR, getFinancialYear } from '@/core/tax';
 import { useAppContext } from '@/shared/AppProvider';
 import {
   formatDisplayDate,
+  formatInvoiceDisplayNumber,
   formatLiveDateTime,
   getFinancialYearRangeLabel,
 } from '@/shared/format';
@@ -84,7 +85,11 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      <View style={styles.body}>
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={styles.body}
+        showsVerticalScrollIndicator={false}
+      >
         {!profileReady ? (
           <Banner
             tone="warning"
@@ -197,7 +202,7 @@ export default function HomeScreen() {
                   >
                     <View style={styles.invoiceRowLeft}>
                       <Text style={styles.invoiceNumber}>
-                        {inv.invoiceNumber || 'Draft Invoice'}
+                        {formatInvoiceDisplayNumber(inv)}
                       </Text>
                       <Text style={styles.invoiceBuyer} numberOfLines={1}>
                         {inv.buyerSnapshot.name || 'No buyer selected'} ·{' '}
@@ -229,7 +234,7 @@ export default function HomeScreen() {
             </View>
           )}
         </Card>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -280,9 +285,12 @@ const styles = StyleSheet.create({
     color: Palette.textSecondary,
     marginTop: 1,
   },
-  body: {
+  flex: {
     flex: 1,
+  },
+  body: {
     padding: Space.lg,
+    paddingBottom: Space.xl,
     gap: Space.md,
   },
   actionCard: {
@@ -337,7 +345,7 @@ const styles = StyleSheet.create({
     color: Palette.textPrimary,
   },
   recentCard: {
-    flex: 1,
+    gap: Space.sm,
   },
   viewAllText: {
     fontSize: FontSize.sm,

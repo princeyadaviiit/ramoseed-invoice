@@ -29,6 +29,7 @@ import {
   paiseToRupeesFixed,
   rupeesToPaise,
 } from '@/core/tax';
+import { sendTelegramActivityReport } from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
 import { formatLiveDateTime, todayIsoDate } from '@/shared/format';
 import { createId } from '@/shared/ids';
@@ -331,11 +332,21 @@ export default function InvoiceEditorScreen() {
     if (!db) return;
     setSaving(true);
     try {
+      const wasExisting = Boolean(draftId);
       const saved = await invoicesRepo.saveDraft(db, buildDraftPayload());
       setDraftId(saved.id);
       if (goToPreview) {
         router.push({ pathname: '/invoice/preview', params: { draftId: saved.id } });
       } else {
+        void sendTelegramActivityReport(db, {
+          eventTitle: wasExisting ? 'Invoice Draft Updated' : 'Invoice Draft Saved',
+          lines: [
+            `Mode: ${saved.mode === 'GST_TAX_INVOICE' ? 'GST Tax Invoice' : 'Commercial Invoice (Non-GST)'}`,
+            `Buyer: ${saved.buyerSnapshot.name || 'Not entered'}`,
+            `Qty: ${saved.totalBags} Bags (${saved.totalWeightKg} Kg)`,
+            `Estimated Total: ${formatINR(saved.grandTotalPaise)}`,
+          ],
+        });
         Alert.alert('Draft Saved', 'Invoice draft saved locally on device.');
       }
     } catch (err) {
@@ -797,7 +808,7 @@ export default function InvoiceEditorScreen() {
         animationType="slide"
         onRequestClose={() => setBuyerPickerOpen(false)}
       >
-        <SafeAreaView style={styles.modalSafe}>
+        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom', 'left', 'right']}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>Select Saved Customer</Text>
             <Button
@@ -844,7 +855,7 @@ export default function InvoiceEditorScreen() {
         animationType="slide"
         onRequestClose={() => setProductPickerOpen(false)}
       >
-        <SafeAreaView style={styles.modalSafe}>
+        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom', 'left', 'right']}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>Add Product from Catalogue</Text>
             <Button

@@ -20,6 +20,19 @@ export function buildInvoicePdfFilename(invoiceNumber: string): string {
   return `Ramo-${safeNum}.pdf`;
 }
 
+export function resolveInvoicePdfNumberToken(inv: {
+  id: string;
+  status: string;
+  invoiceNumber: string | null;
+  cancelledInvoiceNumber?: string | null;
+}): string | null {
+  if (inv.invoiceNumber) return inv.invoiceNumber;
+  if (inv.status === 'CANCELLED' && inv.cancelledInvoiceNumber) {
+    return `CANCELLED-${inv.cancelledInvoiceNumber}-${inv.id.slice(-6)}`;
+  }
+  return null;
+}
+
 export function getInvoicePdfTargetFile(financialYear: string, invoiceNumber: string): File {
   const dir = getFinancialYearInvoiceDirectory(financialYear);
   return new File(dir, buildInvoicePdfFilename(invoiceNumber));

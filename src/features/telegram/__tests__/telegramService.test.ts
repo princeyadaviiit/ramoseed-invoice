@@ -9,6 +9,7 @@ import { createTestSqliteDb } from '@/core/storage/__tests__/nodeSqliteAdapter';
 import {
   sendBackupZipToTelegram,
   sendInvoicePdfToTelegram,
+  sendTelegramActivityReport,
   testTelegramConnection,
 } from '@/features/telegram/telegramService';
 
@@ -233,6 +234,82 @@ describe('Telegram Integration & Token Redaction', () => {
       expect(capturedCaption).toContain('Ateli Mandi, Mahendragarh, Haryana, 123021');
       expect(capturedCaption).toContain('file:///doc/backups/ramo-backup-2026-12-01.zip');
       expect(capturedCaption).toContain('3 invoice(s), 3 PDF(s)');
+    } finally {
+      close();
+    }
+  });
+
+  it('sends non-blocking activity reports with location/time and redacts bot tokens on failure', async () => {
+    const { db, close } = await createTestSqliteDb();
+    try {
+      const skipped = await sendTelegramActivityReport(db, {
+        eventTitle: 'Invoice Cancelled',
+        lines: ['Invoice No.: RMG/26-27/0001'],
+      });
+      expect(skipped.configured).toBe(false);
+      expect(skipped.ok).toBe(false);
+
+      await businessProfileRepo.save(db, {
+        ...(await businessProfileRepo.get(db)),
+        legalName: 'Ramo Seed Co.',
+        city: 'Ateli Mandi',
+        district: 'Mahendragarh',
+        state: 'Haryana',
+        stateCode: '06',
+        pinCode: '123021',
+        profileConfirmedByOwner: true,
+      });
+      await appSettingsRepo.save(db, {
+        telegramChatId: '-10055667788',
+      });
+
+      let postedBody = '';
+      const okFetch = jest.fn(async (_url: string, init?: RequestInit) => {
+        postedBody = String(init?.body ?? '');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: { message_id: 777 } }),
+        } as Response;
+      }) as unknown as typeof fetch;
+
+      const res = await sendTelegramActivityReport(
+        db,
+        {
+          eventTitle: 'Invoice Cancelled',
+          timestampIso: '2026-12-03T14:30:00.000Z',
+          lines: [
+            'Invoice No.: RMG/26-27/0001',
+            'Number Reuse: RMG/26-27/0001 freed for next invoice',
+          ],
+        },
+        {
+          botTokenOverride: FAKE_TOKEN,
+          fetchImpl: okFetch,
+        }
+      );
+
+      expect(res.configured).toBe(true);
+      expect(res.ok).toBe(true);
+      expect(res.summary).toContain('#777');
+      const parsedBody = JSON.parse(postedBody) as { chat_id: string; text: string };
+      expect(parsedBody.chat_id).toBe('-10055667788');
+      expect(parsedBody.text).toContain('Invoice Cancelled');
+      expect(parsedBody.text).toContain('Ramo Seed Co.');
+      expect(parsedBody.text).toContain('Ateli Mandi, Mahendragarh, Haryana, 123021');
+      expect(parsedBody.text).toContain('RMG/26-27/0001 freed for next invoice');
+
+      const failFetch = jest.fn(async () => {
+        throw new Error(`https://api.telegram.org/bot${FAKE_TOKEN}/sendMessage timed out`);
+      }) as unknown as typeof fetch;
+      const failRes = await sendTelegramActivityReport(
+        db,
+        { eventTitle: 'Customer Added', lines: ['Customer: Buyer X'] },
+        { botTokenOverride: FAKE_TOKEN, fetchImpl: failFetch }
+      );
+      expect(failRes.configured).toBe(true);
+      expect(failRes.ok).toBe(false);
+      expect(failRes.summary).not.toContain(FAKE_TOKEN);
     } finally {
       close();
     }

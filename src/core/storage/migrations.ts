@@ -193,6 +193,22 @@ export const MIGRATIONS: readonly Migration[] = [
       WHERE total_bags = 0 AND total_weight_kg = 0;
     `,
   },
+  {
+    version: 3,
+    name: 'add_reusable_cancelled_invoice_numbers',
+    upSql: `
+      ALTER TABLE invoices ADD COLUMN cancelled_invoice_number TEXT;
+
+      CREATE TABLE IF NOT EXISTS reusable_invoice_numbers (
+        financial_year TEXT NOT NULL,
+        series TEXT NOT NULL,
+        sequence_number INTEGER NOT NULL,
+        invoice_number TEXT NOT NULL,
+        cancelled_at TEXT NOT NULL,
+        PRIMARY KEY (financial_year, series, sequence_number)
+      );
+    `,
+  },
 ];
 
 export async function runMigrations(db: DbAdapter): Promise<number> {

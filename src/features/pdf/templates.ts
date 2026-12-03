@@ -72,7 +72,12 @@ export function renderInvoiceHtml(
 
   const docTitle = isGst ? 'TAX INVOICE' : 'COMMERCIAL INVOICE (NON-GST)';
   const displayNumber =
-    invoice.invoiceNumber || (options.isDraftPreview ? 'DRAFT (NOT ISSUED)' : 'DRAFT');
+    invoice.invoiceNumber ||
+    (invoice.status === 'CANCELLED' && invoice.cancelledInvoiceNumber
+      ? `${invoice.cancelledInvoiceNumber} (CANCELLED)`
+      : options.isDraftPreview
+        ? 'DRAFT (NOT ISSUED)'
+        : 'DRAFT');
   const supplierName = supplier.legalName || supplier.tradeName || 'Business Name Not Set';
 
   const supplierAddressParts = [

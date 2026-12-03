@@ -4,8 +4,9 @@ import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'r
 
 import { InvoiceRecord, invoicesRepo, InvoiceStatus } from '@/core/storage';
 import { formatINR, getFinancialYear, InvoiceMode } from '@/core/tax';
+import { sendTelegramActivityReport } from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
-import { formatDisplayDate, formatTimeOnly } from '@/shared/format';
+import { formatDisplayDate, formatInvoiceDisplayNumber, formatTimeOnly } from '@/shared/format';
 import { FontSize, Palette, Radius, Space } from '@/shared/theme';
 import { Badge, Button, Card, EmptyState } from '@/shared/ui';
 
@@ -66,6 +67,15 @@ export default function InvoicesHistoryScreen() {
         style: 'destructive',
         onPress: async () => {
           await invoicesRepo.deleteDraft(db, inv.id);
+          void sendTelegramActivityReport(db, {
+            eventTitle: 'Invoice Draft Deleted',
+            lines: [
+              `Mode: ${inv.mode === 'GST_TAX_INVOICE' ? 'GST Tax Invoice' : 'Non-GST Commercial'}`,
+              `Buyer: ${inv.buyerSnapshot.name || 'No buyer selected'}`,
+              `Date: ${formatDisplayDate(inv.issueDate)}`,
+              `Total: ${formatINR(inv.grandTotalPaise)}`,
+            ],
+          });
           await loadInvoices();
         },
       },
@@ -156,7 +166,7 @@ export default function InvoicesHistoryScreen() {
                 style={styles.rowInner}
               >
                 <View style={styles.rowTop}>
-                  <Text style={styles.invNo}>{item.invoiceNumber || 'Draft Invoice'}</Text>
+                  <Text style={styles.invNo}>{formatInvoiceDisplayNumber(item)}</Text>
                   <Text style={styles.total}>{formatINR(item.grandTotalPaise)}</Text>
                 </View>
                 <Text style={styles.buyerName}>
@@ -253,6 +263,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     padding: Space.lg,
+    paddingBottom: Space.xl + 8,
     gap: Space.md,
   },
   rowCard: {

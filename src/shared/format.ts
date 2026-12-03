@@ -41,3 +41,15 @@ export function getFinancialYearRangeLabel(financialYear: string, startMonth = 4
 export function sanitizeFileNameSegment(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'invoice';
 }
+
+export function formatInvoiceDisplayNumber(inv: {
+  status: string;
+  invoiceNumber: string | null;
+  cancelledInvoiceNumber?: string | null;
+}): string {
+  if (inv.invoiceNumber) return inv.invoiceNumber;
+  if (inv.status === 'CANCELLED' && inv.cancelledInvoiceNumber) {
+    return `${inv.cancelledInvoiceNumber} (Cancelled)`;
+  }
+  return 'Draft Invoice';
+}

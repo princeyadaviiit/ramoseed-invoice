@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Product, productsRepo } from '@/core/storage';
 import { formatINR, paiseToRupeesFixed, rupeesToPaise } from '@/core/tax';
+import { sendTelegramActivityReport } from '@/features/telegram';
 import { useAppContext } from '@/shared/AppProvider';
 import { FontSize, Palette, Radius, Space } from '@/shared/theme';
 import { Badge, Button, Card, EmptyState, InputField, ScreenContainer } from '@/shared/ui';
@@ -102,7 +103,8 @@ export default function ProductsScreen() {
       return;
     }
 
-    await productsRepo.upsert(db, {
+    const isEdit = Boolean(draft.id);
+    const savedProduct = await productsRepo.upsert(db, {
       id: draft.id,
       name: draft.name,
       description: draft.description || draft.name,
@@ -112,6 +114,16 @@ export default function ProductsScreen() {
       defaultRatePaise: rupeesToPaise(draft.rateText),
       defaultGstRate: gstRate,
       isActive: draft.isActive,
+    });
+    void sendTelegramActivityReport(db, {
+      eventTitle: isEdit ? 'Product Updated' : 'Product Added',
+      lines: [
+        `Product: ${savedProduct.name}`,
+        `Bag Size: ${savedProduct.defaultBagSizeKg} Kg`,
+        `Rate: ${formatINR(savedProduct.defaultRatePaise)} / Kg`,
+        `Default GST: ${savedProduct.defaultGstRate}%`,
+        savedProduct.hsnSac ? `HSN/SAC: ${savedProduct.hsnSac}` : null,
+      ],
     });
     setModalVisible(false);
     await loadProducts();
@@ -126,6 +138,10 @@ export default function ProductsScreen() {
         style: 'destructive',
         onPress: async () => {
           await productsRepo.remove(db, p.id);
+          void sendTelegramActivityReport(db, {
+            eventTitle: 'Product Deleted',
+            lines: [`Product: ${p.name}`, p.hsnSac ? `HSN/SAC: ${p.hsnSac}` : null],
+          });
           await loadProducts();
         },
       },
@@ -188,7 +204,7 @@ export default function ProductsScreen() {
         animationType="slide"
         onRequestClose={() => setModalVisible(false)}
       >
-        <SafeAreaView style={styles.modalSafe}>
+        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom', 'left', 'right']}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{draft.id ? 'Edit Product' : 'Add Product'}</Text>
             <Button
@@ -304,6 +320,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     padding: Space.lg,
+    paddingBottom: Space.xl + 8,
     gap: Space.md,
   },
   card: {

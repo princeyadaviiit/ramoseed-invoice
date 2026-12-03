@@ -27,17 +27,17 @@ function makeValidGstin(stateCode = '06'): string {
 }
 
 describe('SQLite Storage & Transaction Integration Tests', () => {
-  it('runs migrations idempotently through v2', async () => {
+  it('runs migrations idempotently through v3', async () => {
     const { db, close } = await createTestSqliteDb();
     try {
       const v1 = await runMigrations(db);
       const v2 = await runMigrations(db);
-      expect(v1).toBe(2);
-      expect(v2).toBe(2);
+      expect(v1).toBe(3);
+      expect(v2).toBe(3);
       const rows = await db.getAllAsync<{ version: number }>(
         'SELECT version FROM schema_migrations;'
       );
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
     } finally {
       close();
     }
@@ -204,11 +204,27 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
       const reloadedGst1 = await invoicesRepo.getById(db, gstInv1.id);
       expect(reloadedGst1?.supplierSnapshot.legalName).toBe('Ramo Agro Enterprises');
 
-      // Cancelling preserves record and prevents reusing sequence #1
-      await invoicesRepo.cancelInvoice(db, gstInv1.id, 'Data entry correction');
+      // Default setting frees cancelled invoice numbers for reuse on next issue
+      const cancelRes = await invoicesRepo.cancelInvoice(
+        db,
+        gstInv1.id,
+        'Data entry correction'
+      );
+      expect(cancelRes.cancelledInvoiceNumber).toBe('RMG/26-27/0001');
+      expect(cancelRes.numberReleasedForReuse).toBe(true);
+
       const cancelled = await invoicesRepo.getById(db, gstInv1.id);
       expect(cancelled?.status).toBe('CANCELLED');
-      expect(cancelled?.invoiceNumber).toBe('RMG/26-27/0001');
+      expect(cancelled?.invoiceNumber).toBeNull();
+      expect(cancelled?.cancelledInvoiceNumber).toBe('RMG/26-27/0001');
+
+      const previewReused = await invoicesRepo.previewNextInvoiceNumber(
+        db,
+        'GST_TAX_INVOICE',
+        '2026-05-12'
+      );
+      expect(previewReused.invoiceNumber).toBe('RMG/26-27/0001');
+      expect(previewReused.isReusedCancelledNumber).toBe(true);
 
       const dupDraft = await invoicesRepo.duplicateAsDraft(db, gstInv1.id);
       expect(dupDraft.status).toBe('DRAFT');
@@ -235,9 +251,71 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
         notes: dupDraft.notes,
         lines: dupDraft.lines,
       });
-      expect(gstInv2.invoiceNumber).toBe('RMG/26-27/0002');
+      // Reused #0001 from cancelled invoice; next new invoice advances to #0002
+      expect(gstInv2.invoiceNumber).toBe('RMG/26-27/0001');
       expect(gstInv2.totalBags).toBe(2);
       expect(gstInv2.totalWeightKg).toBe(3);
+      expect(await invoicesRepo.getReusableNumbers(db)).toHaveLength(0);
+
+      const freshLines = dupDraft.lines.map(({ id: _omit, ...rest }) => rest);
+
+      const gstInv3 = await invoicesRepo.issueInvoice(db, {
+        mode: 'GST_TAX_INVOICE',
+        issueDate: '2026-05-13',
+        dueDate: '2026-05-13',
+        buyerId: dupDraft.buyerId,
+        buyer: dupDraft.buyerSnapshot,
+        placeOfSupplyState: dupDraft.placeOfSupplyState,
+        placeOfSupplyCode: dupDraft.placeOfSupplyCode,
+        reverseCharge: dupDraft.reverseCharge,
+        deliveryNote: dupDraft.deliveryNote,
+        paymentTerms: dupDraft.paymentTerms,
+        buyerOrderNo: dupDraft.buyerOrderNo,
+        dispatchDocNo: dupDraft.dispatchDocNo,
+        dispatchedThrough: dupDraft.dispatchedThrough,
+        destination: dupDraft.destination,
+        invoiceDiscountType: dupDraft.invoiceDiscountType,
+        invoiceDiscountValue: dupDraft.invoiceDiscountValue,
+        roundOffEnabled: dupDraft.roundOffEnabled,
+        notes: dupDraft.notes,
+        lines: freshLines,
+      });
+      expect(gstInv3.invoiceNumber).toBe('RMG/26-27/0002');
+
+      // Disabling reuseCancelledNumbers keeps cancelled invoice number retired permanently
+      await appSettingsRepo.save(db, { reuseCancelledNumbers: false });
+      const retiredRes = await invoicesRepo.cancelInvoice(
+        db,
+        gstInv3.id,
+        'Strict GST audit test'
+      );
+      expect(retiredRes.numberReleasedForReuse).toBe(false);
+      const retiredInv = await invoicesRepo.getById(db, gstInv3.id);
+      expect(retiredInv?.invoiceNumber).toBe('RMG/26-27/0002');
+      expect(await invoicesRepo.getReusableNumbers(db)).toHaveLength(0);
+
+      const gstInv4 = await invoicesRepo.issueInvoice(db, {
+        mode: 'GST_TAX_INVOICE',
+        issueDate: '2026-05-14',
+        dueDate: '2026-05-14',
+        buyerId: dupDraft.buyerId,
+        buyer: dupDraft.buyerSnapshot,
+        placeOfSupplyState: dupDraft.placeOfSupplyState,
+        placeOfSupplyCode: dupDraft.placeOfSupplyCode,
+        reverseCharge: dupDraft.reverseCharge,
+        deliveryNote: dupDraft.deliveryNote,
+        paymentTerms: dupDraft.paymentTerms,
+        buyerOrderNo: dupDraft.buyerOrderNo,
+        dispatchDocNo: dupDraft.dispatchDocNo,
+        dispatchedThrough: dupDraft.dispatchedThrough,
+        destination: dupDraft.destination,
+        invoiceDiscountType: dupDraft.invoiceDiscountType,
+        invoiceDiscountValue: dupDraft.invoiceDiscountValue,
+        roundOffEnabled: dupDraft.roundOffEnabled,
+        notes: dupDraft.notes,
+        lines: freshLines,
+      });
+      expect(gstInv4.invoiceNumber).toBe('RMG/26-27/0003');
     } finally {
       close();
     }
@@ -368,16 +446,62 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
         'file:///doc/invoices/2026-27/Ramo-RMN-26-27-0001.pdf'
       );
 
+      // Issue a second Non-GST invoice then cancel #1 so backup captures reusable pool
+      const issued2 = await invoicesRepo.issueInvoice(db, {
+        mode: 'NON_GST_COMMERCIAL',
+        issueDate: '2026-06-01',
+        dueDate: '2026-06-01',
+        buyer: {
+          name: 'Buyer 1B',
+          billingAddress: 'Addr',
+          shippingAddress: 'Addr',
+          state: 'Haryana',
+          stateCode: '06',
+          gstin: '',
+          phone: '',
+          email: '',
+        },
+        placeOfSupplyState: 'Haryana',
+        placeOfSupplyCode: '06',
+        reverseCharge: false,
+        deliveryNote: '',
+        paymentTerms: '',
+        buyerOrderNo: '',
+        dispatchDocNo: '',
+        dispatchedThrough: '',
+        destination: '',
+        invoiceDiscountType: 'FIXED',
+        invoiceDiscountValue: 0,
+        roundOffEnabled: true,
+        notes: '',
+        lines: [
+          {
+            description: 'Seed Bag',
+            hsnSac: '',
+            quantity: 1,
+            unit: 'Bags',
+            ratePaise: 50000,
+            discountType: 'FIXED',
+            discountValue: 0,
+            gstRate: 0,
+          },
+        ],
+      });
+      expect(issued2.invoiceNumber).toBe('RMN/26-27/0002');
+      await invoicesRepo.cancelInvoice(db, issued.id, 'Backup reuse test');
+
       // Backup & restore into fresh database
       const backupPayload = await serializeDatabaseToBackupPayload(db);
+      expect(backupPayload.reusableNumbers).toHaveLength(1);
       const restoredStats = await restoreBackupPayloadToDatabase(
         targetDbEnv.db,
         backupPayload,
-        (rec, archivePath) => (archivePath ? `file:///restored/${rec.invoiceNumber}.pdf` : null)
+        (rec, archivePath) => (archivePath ? `file:///restored/${rec.id}.pdf` : null)
       );
-      expect(restoredStats.restoredInvoices).toBe(1);
+      expect(restoredStats.restoredInvoices).toBe(2);
 
-      const nextAfterRestore = await invoicesRepo.issueInvoice(targetDbEnv.db, {
+      // First issue after restore reuses queued cancelled #0001
+      const reusedAfterRestore = await invoicesRepo.issueInvoice(targetDbEnv.db, {
         mode: 'NON_GST_COMMERCIAL',
         issueDate: '2026-06-02',
         dueDate: '2026-06-02',
@@ -417,8 +541,50 @@ describe('SQLite Storage & Transaction Integration Tests', () => {
           },
         ],
       });
-      // Sequence must continue at #0002 after restore (no duplicate #0001)
-      expect(nextAfterRestore.invoiceNumber).toBe('RMN/26-27/0002');
+      expect(reusedAfterRestore.invoiceNumber).toBe('RMN/26-27/0001');
+
+      // Subsequent issue after draining pool advances sequence to #0003 (not duplicating #0002)
+      const nextAfterRestore = await invoicesRepo.issueInvoice(targetDbEnv.db, {
+        mode: 'NON_GST_COMMERCIAL',
+        issueDate: '2026-06-02',
+        dueDate: '2026-06-02',
+        buyer: {
+          name: 'Buyer 3',
+          billingAddress: 'Addr 3',
+          shippingAddress: 'Addr 3',
+          state: 'Haryana',
+          stateCode: '06',
+          gstin: '',
+          phone: '',
+          email: '',
+        },
+        placeOfSupplyState: 'Haryana',
+        placeOfSupplyCode: '06',
+        reverseCharge: false,
+        deliveryNote: '',
+        paymentTerms: '',
+        buyerOrderNo: '',
+        dispatchDocNo: '',
+        dispatchedThrough: '',
+        destination: '',
+        invoiceDiscountType: 'FIXED',
+        invoiceDiscountValue: 0,
+        roundOffEnabled: true,
+        notes: '',
+        lines: [
+          {
+            description: 'Seed Bag 3',
+            hsnSac: '',
+            quantity: 2,
+            unit: 'Bags',
+            ratePaise: 50000,
+            discountType: 'FIXED',
+            discountValue: 0,
+            gstRate: 0,
+          },
+        ],
+      });
+      expect(nextAfterRestore.invoiceNumber).toBe('RMN/26-27/0003');
     } finally {
       close();
       targetDbEnv.close();
